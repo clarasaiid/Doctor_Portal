@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.cache/
+
+# Node / Expo (also covered in project/.gitignore)
+node_modules/
+.expo/
+dist/
+web-build/
+
+# Environment & secrets
+.env
+.env*.local
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local test output
+medgemma/test_err.txt
+medgemma/test_out.txt
+
+# Local databases & logs
+*.db
+**/request_log.txt

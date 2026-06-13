@@ -1,0 +1,46 @@
+{
+    "expo": {
+      "name": "General Doctor Management",
+      "slug": "general-doctor-management",
+      "version": "1.0.0",
+      "orientation": "portrait",
+      "icon": "./assets/images/icon.png",
+      "scheme": "rork-app",
+      "userInterfaceStyle": "automatic",
+      "newArchEnabled": true,
+      "splash": {
+        "image": "./assets/images/splash-icon.png",
+        "resizeMode": "contain",
+        "backgroundColor": "#ffffff"
+      },
+      "ios": {
+        "supportsTablet": false,
+        "bundleIdentifier": "app.rork.general-doctor-management"
+      },
+      "android": {
+        "adaptiveIcon": {
+          "foregroundImage": "./assets/images/adaptive-icon.png",
+          "backgroundColor": "#ffffff"
+        },
+        "package": "app.rork.general_doctor_management"
+      },
+      "web": {
+        "favicon": "./assets/images/favicon.png",
+        "bundler": "metro",
+        "jsEngine": "jsc"
+      },
+      "plugins": [
+        [
+          "expo-router",
+          {
+            "origin": "https://rork.com/"
+          }
+        ],
+        "expo-font",
+        "expo-web-browser"
+      ],
+      "experiments": {
+        "typedRoutes": true
+      }
+    }
+  }

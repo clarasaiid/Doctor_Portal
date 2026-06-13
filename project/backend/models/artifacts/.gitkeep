@@ -1,0 +1,8 @@
+# Drop your trained model files here:
+#
+#   prediabetes.pkl      (or set PREDIABETES_MODEL_PATH)
+#   complications.pkl    (or set COMPLICATIONS_MODEL_PATH)
+#   progression.pkl      (or set PROGRESSION_MODEL_PATH)
+#
+# Update models/feature_registry.json field names to match your model inputs.
+# Replace placeholder logic in diabetes_models.py with joblib/onnx loading.

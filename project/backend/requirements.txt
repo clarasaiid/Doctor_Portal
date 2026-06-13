@@ -1,0 +1,13 @@
+fastapi
+uvicorn
+sqlalchemy
+# psycopg2-binary removed for SQLite migration
+pydantic
+python-dotenv
+sqlalchemy-utils
+python-multipart
+openai
+pytesseract
+Pillow
+requests
+faster-whisper

@@ -1,0 +1,75 @@
+{
+  "schema_version": "1.0",
+  "description": "Update field names/ranges when user models are integrated. MedGemma must fill these keys from OCR text only.",
+  "medgemma_output_schema": {
+    "patient_demographics": {
+      "age_years": { "type": "number", "required_for": ["prediabetes", "complications", "progression"] },
+      "sex": { "type": "string", "enum": ["male", "female", "other", "unknown"], "required_for": ["prediabetes", "complications"] },
+      "weight_kg": { "type": "number", "required_for": ["prediabetes", "progression"] },
+      "height_cm": { "type": "number", "required_for": ["prediabetes", "progression"] },
+      "bmi": { "type": "number", "required_for": ["prediabetes", "complications", "progression"] }
+    },
+    "glycemic": {
+      "fasting_glucose_mg_dl": { "type": "number", "required_for": ["prediabetes", "progression"] },
+      "hba1c_percent": { "type": "number", "required_for": ["prediabetes", "complications", "progression"] },
+      "random_glucose_mg_dl": { "type": "number", "required_for": [] },
+      "ogtt_2h_glucose_mg_dl": { "type": "number", "required_for": [] }
+    },
+    "lipids": {
+      "total_cholesterol_mg_dl": { "type": "number", "required_for": ["complications"] },
+      "ldl_mg_dl": { "type": "number", "required_for": ["complications", "progression"] },
+      "hdl_mg_dl": { "type": "number", "required_for": ["complications"] },
+      "triglycerides_mg_dl": { "type": "number", "required_for": ["complications", "progression"] }
+    },
+    "renal": {
+      "creatinine_mg_dl": { "type": "number", "required_for": ["complications"] },
+      "egfr_ml_min": { "type": "number", "required_for": ["complications", "progression"] },
+      "uacr_mg_g": { "type": "number", "required_for": ["complications"] }
+    },
+    "blood_pressure": {
+      "systolic_mmhg": { "type": "number", "required_for": ["prediabetes", "complications", "progression"] },
+      "diastolic_mmhg": { "type": "number", "required_for": ["complications"] }
+    },
+    "lifestyle_and_history": {
+      "smoking_status": { "type": "string", "enum": ["never", "former", "current", "unknown"], "required_for": ["complications"] },
+      "family_history_diabetes": { "type": "boolean", "required_for": ["prediabetes", "progression"] },
+      "physical_activity_level": { "type": "string", "enum": ["low", "moderate", "high", "unknown"], "required_for": ["prediabetes"] },
+      "diabetes_duration_years": { "type": "number", "required_for": ["complications", "progression"] },
+      "on_metformin": { "type": "boolean", "required_for": ["progression"] },
+      "on_insulin": { "type": "boolean", "required_for": ["progression"] }
+    },
+    "hematology": {
+      "hemoglobin_g_dl": { "type": "number", "required_for": [] },
+      "wbc_k_ul": { "type": "number", "required_for": [] }
+    },
+    "extraction_meta": {
+      "missing_fields": { "type": "array", "items": "string" },
+      "confidence_notes": { "type": "array", "items": "string" },
+      "data_quality": { "type": "string", "enum": ["high", "medium", "low"] }
+    }
+  },
+  "model_inputs": {
+    "prediabetes": [
+      "age_years", "bmi", "fasting_glucose_mg_dl", "hba1c_percent",
+      "systolic_mmhg", "family_history_diabetes", "physical_activity_level"
+    ],
+    "complications": [
+      "age_years", "bmi", "hba1c_percent", "systolic_mmhg", "diastolic_mmhg",
+      "ldl_mg_dl", "hdl_mg_dl", "triglycerides_mg_dl", "creatinine_mg_dl",
+      "egfr_ml_min", "uacr_mg_g", "smoking_status", "diabetes_duration_years"
+    ],
+    "progression": [
+      "age_years", "bmi", "fasting_glucose_mg_dl", "hba1c_percent",
+      "systolic_mmhg", "ldl_mg_dl", "triglycerides_mg_dl", "egfr_ml_min",
+      "family_history_diabetes", "diabetes_duration_years", "on_metformin", "on_insulin"
+    ]
+  },
+  "normalization": {
+    "age_years": { "min": 18, "max": 100, "clip": true },
+    "bmi": { "min": 15, "max": 60, "clip": true },
+    "fasting_glucose_mg_dl": { "min": 50, "max": 400, "clip": true },
+    "hba1c_percent": { "min": 4.0, "max": 16.0, "clip": true },
+    "systolic_mmhg": { "min": 80, "max": 220, "clip": true },
+    "diastolic_mmhg": { "min": 40, "max": 140, "clip": true }
+  }
+}
