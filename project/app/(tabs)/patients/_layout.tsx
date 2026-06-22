@@ -6,15 +6,13 @@ export default function PatientsLayout() {
       <Stack.Screen
         name="index"
         options={{
-          title: 'Patients',
-          headerLargeTitle: true,
+          headerShown: false,
         }}
       />
       <Stack.Screen
         name="[id]"
         options={{
-          title: 'Patient Profile',
-          headerBackTitle: 'Patients',
+          headerShown: false,
         }}
       />
     </Stack>

@@ -13,7 +13,6 @@ _DEMO_KEYS = frozenset(
     {"Patient Name", "Age", "Gender", "Status", "Note", "patient_name", "patient_info"}
 )
 
-
 def _lab_metric_count(structured: dict) -> int:
     """Count entries that look like numeric lab rows (not plain strings)."""
     n = 0

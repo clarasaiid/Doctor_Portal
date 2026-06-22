@@ -10,6 +10,13 @@ export default function AppointmentsLayout() {
           headerLargeTitle: true,
         }}
       />
+      <Stack.Screen
+        name="[date]"
+        options={{
+          title: 'Day appointments',
+          headerBackTitle: 'Dashboard',
+        }}
+      />
     </Stack>
   );
 }

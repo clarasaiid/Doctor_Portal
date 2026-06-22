@@ -11,19 +11,20 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
-import { Stack } from 'expo-router';
+import { Stack, useFocusEffect } from 'expo-router';
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { Calendar, Clock, Plus, LayoutGrid, List } from 'lucide-react-native';
-import type { Appointment, Patient, AppointmentExpense, PaymentStatus } from '@/types/medical';
+import type { Appointment, AppointmentExpense, PaymentStatus } from '@/types/medical';
 import { apiFetch } from '@/services/api';
+import { localDateString, normalizeTime24, CLINIC_TIME_SLOTS } from '@/utils/date';
+import { PatientAutocomplete } from '@/components/PatientAutocomplete';
+import { AppointmentDatePicker } from '@/components/AppointmentDatePicker';
+import { TimeSlotPicker } from '@/components/TimeSlotPicker';
+import { DoctorField } from '@/components/DoctorField';
+import { PLACEHOLDER_COLOR, PH } from '@/constants/forms';
 
 type ViewMode = 'list' | 'calendar';
 type StatusFilter = 'all' | 'scheduled' | 'completed' | 'cancelled';
-
-const DOCTORS = [
-  { id: 'd1', name: 'Dr. Ahmed Hassan' },
-  { id: 'd2', name: 'Dr. Nour Ibrahim' },
-];
 
 const statusStyle: Record<string, { bg: string; color: string }> = {
   scheduled: { bg: '#f1f5f9', color: '#475569' },
@@ -40,7 +41,6 @@ function derivePaymentStatus(fee: number, paid: number): PaymentStatus {
 
 export default function ReceptionistAppointments() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [patients, setPatients] = useState<Patient[]>([]);
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -53,10 +53,11 @@ export default function ReceptionistAppointments() {
   const [saving, setSaving] = useState(false);
 
   const [formPatientId, setFormPatientId] = useState('');
+  const [formPatientName, setFormPatientName] = useState('');
   const [formDate, setFormDate] = useState('');
-  const [formTime, setFormTime] = useState('09:00');
+  const [formTime, setFormTime] = useState('10:00');
   const [formType, setFormType] = useState<'new' | 'follow-up' | 'surgery'>('follow-up');
-  const [formDoctorId, setFormDoctorId] = useState('d1');
+  const [formDoctorId, setFormDoctorId] = useState('');
   const [formFee, setFormFee] = useState('');
   const [formPaid, setFormPaid] = useState('');
   const [expenseDesc, setExpenseDesc] = useState('');
@@ -64,15 +65,9 @@ export default function ReceptionistAppointments() {
 
   const reload = useCallback(() => {
     setLoading(true);
-    Promise.all([apiFetch<Appointment[]>('/appointments/'), apiFetch<Patient[]>('/patients/')])
-      .then(([a, p]) => {
-        setAppointments(a);
-        setPatients(p);
-      })
-      .catch(() => {
-        setAppointments([]);
-        setPatients([]);
-      })
+    apiFetch<Appointment[]>('/appointments/')
+      .then(setAppointments)
+      .catch(() => setAppointments([]))
       .finally(() => setLoading(false));
   }, []);
 
@@ -80,14 +75,42 @@ export default function ReceptionistAppointments() {
     reload();
   }, [reload]);
 
+  useFocusEffect(
+    useCallback(() => {
+      reload();
+    }, [reload])
+  );
+
+  const takenTimesForForm = useMemo(() => {
+    if (!formDate) return new Set<string>();
+    return new Set(
+      appointments
+        .filter(
+          (a) =>
+            a.date === formDate &&
+            a.status !== 'cancelled' &&
+            a.doctorId === formDoctorId
+        )
+        .map((a) => normalizeTime24(a.time))
+    );
+  }, [appointments, formDate, formDoctorId]);
+
+  useEffect(() => {
+    if (modalMode !== 'new' || !modalVisible || !formDate) return;
+    if (!takenTimesForForm.has(normalizeTime24(formTime))) return;
+    const next = CLINIC_TIME_SLOTS.find((s) => !takenTimesForForm.has(s));
+    if (next) setFormTime(next);
+  }, [formDate, formDoctorId, modalMode, modalVisible, takenTimesForForm, formTime]);
+
   const openNew = () => {
     const d = new Date();
     setModalMode('new');
     setEditing(null);
     setExpenses([]);
-    setFormPatientId(patients[0]?.id ?? '');
-    setFormDate(d.toISOString().split('T')[0]);
-    setFormTime('09:00');
+    setFormPatientId('');
+    setFormPatientName('');
+    setFormDate(localDateString(d));
+    setFormTime('10:00');
     setFormType('follow-up');
     setFormDoctorId('d1');
     setFormFee('');
@@ -124,13 +147,20 @@ export default function ReceptionistAppointments() {
     const ps = derivePaymentStatus(fee, paid);
 
     if (modalMode === 'new') {
-      const p = patients.find((x) => x.id === formPatientId);
-      if (!p) {
-        Alert.alert('Patient', 'Select a patient.');
+      if (!formPatientId) {
+        Alert.alert('Patient', 'Search and select a patient from the list.');
         return;
       }
       if (!formDate.trim()) {
-        Alert.alert('Date', 'Enter appointment date (YYYY-MM-DD).');
+        Alert.alert('Date', 'Pick an appointment date on the calendar.');
+        return;
+      }
+      if (!formDoctorId) {
+        Alert.alert('Doctor', 'Select a doctor for this appointment.');
+        return;
+      }
+      if (takenTimesForForm.has(normalizeTime24(formTime))) {
+        Alert.alert('Time', 'This time slot is already booked. Pick another.');
         return;
       }
       setSaving(true);
@@ -140,8 +170,8 @@ export default function ReceptionistAppointments() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             id: `a-${Date.now()}`,
-            patientId: p.id,
-            patientName: p.name,
+            patientId: formPatientId,
+            patientName: formPatientName,
             date: formDate.trim(),
             time: formTime.trim(),
             type: formType,
@@ -255,8 +285,8 @@ export default function ReceptionistAppointments() {
           <View style={styles.searchBar}>
             <TextInput
               style={styles.searchInput}
-              placeholder="Search patient, ID, or date"
-              placeholderTextColor="#94a3b8"
+              placeholder={PH.searchAppointments}
+              placeholderTextColor={PLACEHOLDER_COLOR}
               value={query}
               onChangeText={setQuery}
             />
@@ -341,26 +371,31 @@ export default function ReceptionistAppointments() {
                 <Text style={styles.modalHint}>Select patient, then date/time, doctor, and consultation fee.</Text>
               )}
               {modalMode === 'new' && (
-                <View style={styles.pickerBlock}>
+                <>
                   <Text style={styles.inputLabel}>Patient</Text>
-                  <ScrollView style={styles.patientPick} nestedScrollEnabled>
-                    {patients.map((p) => (
-                      <TouchableOpacity
-                        key={p.id}
-                        style={[styles.pickRow, formPatientId === p.id && styles.pickRowOn]}
-                        onPress={() => setFormPatientId(p.id)}
-                      >
-                        <Text style={styles.pickText}>{p.name}</Text>
-                        <Text style={styles.pickSub}>{p.id}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
+                  <PatientAutocomplete
+                    value={formPatientName}
+                    patientId={formPatientId}
+                    onSelect={(p) => {
+                      setFormPatientId(p.id);
+                      setFormPatientName(p.name);
+                    }}
+                    onClear={() => {
+                      setFormPatientId('');
+                      setFormPatientName('');
+                    }}
+                  />
+                </>
               )}
-              <Text style={styles.inputLabel}>Date (YYYY-MM-DD)</Text>
-              <TextInput style={styles.input} value={formDate} onChangeText={setFormDate} placeholder="2026-04-15" />
-              <Text style={styles.inputLabel}>Time</Text>
-              <TextInput style={styles.input} value={formTime} onChangeText={setFormTime} />
+              <AppointmentDatePicker value={formDate} onChange={setFormDate} />
+              {modalMode === 'new' && (
+                <DoctorField value={formDoctorId} onChange={setFormDoctorId} />
+              )}
+              <TimeSlotPicker
+                value={formTime}
+                onChange={setFormTime}
+                takenTimes={modalMode === 'new' ? takenTimesForForm : undefined}
+              />
               {modalMode === 'new' && (
                 <>
                   <Text style={styles.inputLabel}>Visit type</Text>
@@ -375,18 +410,6 @@ export default function ReceptionistAppointments() {
                       </TouchableOpacity>
                     ))}
                   </View>
-                  <Text style={styles.inputLabel}>Doctor</Text>
-                  <View style={styles.typeRow}>
-                    {DOCTORS.map((d) => (
-                      <TouchableOpacity
-                        key={d.id}
-                        style={[styles.typeChip, formDoctorId === d.id && styles.typeChipOn]}
-                        onPress={() => setFormDoctorId(d.id)}
-                      >
-                        <Text style={[styles.typeChipText, formDoctorId === d.id && styles.typeChipTextOn]}>{d.name}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
                 </>
               )}
               <Text style={styles.inputLabel}>Consultation fee ({'EGP'})</Text>
@@ -395,7 +418,8 @@ export default function ReceptionistAppointments() {
                 keyboardType="decimal-pad"
                 value={formFee}
                 onChangeText={setFormFee}
-                placeholder="e.g. 400"
+                placeholder={PH.consultationFee}
+                placeholderTextColor={PLACEHOLDER_COLOR}
               />
               <Text style={styles.inputLabel}>Amount paid</Text>
               <TextInput
@@ -403,7 +427,8 @@ export default function ReceptionistAppointments() {
                 keyboardType="decimal-pad"
                 value={formPaid}
                 onChangeText={setFormPaid}
-                placeholder="0 if not paid yet"
+                placeholder={PH.amountPaid}
+                placeholderTextColor={PLACEHOLDER_COLOR}
               />
               {modalMode === 'edit' && editing && (
                 <>
@@ -418,14 +443,16 @@ export default function ReceptionistAppointments() {
                     style={styles.input}
                     value={expenseDesc}
                     onChangeText={setExpenseDesc}
-                    placeholder="Description"
+                    placeholder={PH.expenseDesc}
+                    placeholderTextColor={PLACEHOLDER_COLOR}
                   />
                   <TextInput
                     style={styles.input}
                     keyboardType="decimal-pad"
                     value={expenseAmount}
                     onChangeText={setExpenseAmount}
-                    placeholder="Amount"
+                    placeholder={PH.expenseAmount}
+                    placeholderTextColor={PLACEHOLDER_COLOR}
                   />
                   <TouchableOpacity style={styles.secondaryBtn} onPress={addExpense} disabled={saving}>
                     <Text style={styles.secondaryBtnText}>Add expense</Text>
@@ -585,11 +612,6 @@ const styles = StyleSheet.create({
     color: '#0f172a',
   },
   pickerBlock: { marginBottom: 10, maxHeight: 120 },
-  patientPick: { borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10 },
-  pickRow: { padding: 10, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
-  pickRowOn: { backgroundColor: '#eff6ff' },
-  pickText: { fontSize: 13, fontWeight: '600', color: '#0f172a' },
-  pickSub: { fontSize: 11, color: '#94a3b8' },
   typeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
   typeChip: {
     paddingHorizontal: 12,

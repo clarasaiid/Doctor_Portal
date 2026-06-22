@@ -11,21 +11,23 @@ import {
   LayoutDashboard,
   Calendar,
   FileText,
-  ListOrdered,
   UserCircle,
-  Search,
   Bell,
+  Mail,
   User,
   Wallet,
 } from 'lucide-react-native';
 import { useUser } from '@/contexts/user-context';
+import { useNotifications } from '@/contexts/notifications-context';
+import { useMessages } from '@/contexts/messages-context';
+import { useNotificationToggle } from '@/hooks/use-notification-toggle';
+import { useMessageToggle } from '@/hooks/use-message-toggle';
 
 const tabs = [
   { href: '/receptionist', label: 'Home', Icon: LayoutDashboard },
   { href: '/receptionist/appointments', label: 'Appointments', Icon: Calendar },
   { href: '/receptionist/patients', label: 'Patients', Icon: FileText },
   { href: '/receptionist/finance', label: 'Finance', Icon: Wallet },
-  { href: '/receptionist/queue', label: 'Queue & tools', Icon: ListOrdered },
   { href: '/receptionist/profile', label: 'Profile', Icon: UserCircle },
 ] as const;
 
@@ -41,6 +43,10 @@ export default function ReceptionistTopNav() {
   const pathname = usePathname();
   const { userName } = useUser();
   const fn = firstName(userName);
+  const { unreadClinic } = useNotifications();
+  const { unreadStaff } = useMessages();
+  const { toggleNotifications } = useNotificationToggle('/receptionist/notifications', '/receptionist');
+  const { toggleMessages } = useMessageToggle('/receptionist/messages', '/receptionist');
 
   const isActive = (href: string) => {
     if (href === '/receptionist') {
@@ -91,12 +97,13 @@ export default function ReceptionistTopNav() {
         </View>
 
         <View style={styles.right}>
-          <TouchableOpacity style={styles.iconBtn}>
-            <Search size={20} color={textSecondary} />
+          <TouchableOpacity style={styles.iconBtn} onPress={toggleMessages}>
+            <Mail size={20} color={textSecondary} />
+            {unreadStaff > 0 && <View style={styles.badge} />}
           </TouchableOpacity>
-          <TouchableOpacity style={styles.iconBtn}>
+          <TouchableOpacity style={styles.iconBtn} onPress={toggleNotifications}>
             <Bell size={20} color={textSecondary} />
-            <View style={styles.badge} />
+            {unreadClinic > 0 && <View style={styles.badge} />}
           </TouchableOpacity>
           <TouchableOpacity style={styles.avatarBtn} onPress={() => router.push('/receptionist/profile')}>
             <User size={20} color="#fff" />

@@ -43,7 +43,7 @@ class PatientBase(BaseModel):
     email: str
     insurance: Optional[str] = None
     status: PatientStatus
-    assignedDoctorId: str
+    assignedDoctorId: Optional[str] = None
     lastVisit: str
     chronicDiseases: List[str] = []
     allergies: List[str] = []
@@ -81,11 +81,17 @@ class Appointment(AppointmentBase):
         from_attributes = True
 
 
-class AppointmentFinancePatch(BaseModel):
+class AppointmentPatch(BaseModel):
     consultationFee: Optional[float] = None
     amountPaid: Optional[float] = None
     paymentStatus: Optional[str] = None
     currency: Optional[str] = None
+    checkInStatus: Optional[str] = None
+    status: Optional[AppointmentStatus] = None
+
+
+# Backward-compatible alias
+AppointmentFinancePatch = AppointmentPatch
 
 
 class AppointmentExpenseCreate(BaseModel):
@@ -344,9 +350,92 @@ class AlertBase(BaseModel):
 class AlertCreate(AlertBase):
     pass
 
+class AlertReadPatch(BaseModel):
+    read: bool
+
 class Alert(AlertBase):
     class Config:
         from_attributes = True
+
+
+# Messaging schemas
+class StaffMessageBase(BaseModel):
+    id: str
+    senderId: str
+    senderName: str
+    recipientId: str
+    recipientName: str
+    body: str
+    read: bool = False
+    createdAt: Optional[str] = None
+
+    @field_validator("createdAt", mode="before")
+    @classmethod
+    def serialize_created_at(cls, v):
+        if hasattr(v, "isoformat"):
+            return v.isoformat()
+        return v
+
+
+class StaffMessageCreate(BaseModel):
+    senderId: str
+    senderName: str
+    recipientId: str
+    recipientName: str
+    body: str
+
+
+class StaffMessageReadPatch(BaseModel):
+    read: bool
+
+
+class StaffMessage(StaffMessageBase):
+    class Config:
+        from_attributes = True
+
+
+class PatientMessageBase(BaseModel):
+    id: str
+    patientId: str
+    patientName: str
+    doctorId: str
+    senderRole: str
+    body: str
+    read: bool = False
+    createdAt: Optional[str] = None
+
+    @field_validator("createdAt", mode="before")
+    @classmethod
+    def serialize_patient_created_at(cls, v):
+        if hasattr(v, "isoformat"):
+            return v.isoformat()
+        return v
+
+
+class PatientMessageCreate(BaseModel):
+    patientId: str
+    patientName: str
+    doctorId: str
+    senderRole: str
+    body: str
+
+
+class PatientMessageReadPatch(BaseModel):
+    read: bool
+
+
+class PatientMessage(PatientMessageBase):
+    class Config:
+        from_attributes = True
+
+
+class PatientThreadSummary(BaseModel):
+    patientId: str
+    patientName: str
+    lastMessage: str
+    lastAt: Optional[str] = None
+    unreadCount: int = 0
+
 
 import datetime
 
@@ -428,3 +517,74 @@ class FullPipelineResponse(BaseModel):
     inference_status: Optional[str] = None
     pipeline: List[str]
     saved_extraction_id: Optional[str] = None
+
+
+class PubMedArticle(BaseModel):
+    pmid: str
+    title: str
+    journal: str = ""
+    pub_date: str = ""
+    authors: List[str] = []
+    url: str
+
+
+class StaffRoleEnum(str, Enum):
+    doctor = "doctor"
+    receptionist = "receptionist"
+
+
+class StaffSignup(BaseModel):
+    role: StaffRoleEnum
+    name: str
+    email: str
+    password: str
+    phone: Optional[str] = None
+    specialty: Optional[str] = None
+
+    @field_validator("email")
+    @classmethod
+    def norm_email(cls, v: str) -> str:
+        v = v.strip().lower()
+        if "@" not in v:
+            raise ValueError("Enter a valid email")
+        return v
+
+    @field_validator("password")
+    @classmethod
+    def pwd_len(cls, v: str) -> str:
+        if len(v) < 6:
+            raise ValueError("Password must be at least 6 characters")
+        return v
+
+
+class StaffLogin(BaseModel):
+    email: str
+    password: str
+
+    @field_validator("email")
+    @classmethod
+    def norm_email(cls, v: str) -> str:
+        v = v.strip().lower()
+        if "@" not in v:
+            raise ValueError("Enter a valid email")
+        return v
+
+
+class StaffPublic(BaseModel):
+    id: str
+    role: StaffRoleEnum
+    name: str
+    email: str
+    phone: Optional[str] = None
+    specialty: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AuthSession(BaseModel):
+    role: StaffRoleEnum
+    userId: str
+    userName: str
+    identifier: str
+    phone: Optional[str] = None
+    specialty: Optional[str] = None

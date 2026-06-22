@@ -1,140 +1,165 @@
-import { StyleSheet, Text, View, ScrollView, TouchableOpacity } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity } from 'react-native';
+import { Stack } from 'expo-router';
 import { UserCircle, Shield, Bell, HelpCircle, LogOut, ChevronRight } from 'lucide-react-native';
 import { useUser } from '@/contexts/user-context';
 import { useAuth } from '@/contexts/auth-context';
+import { cp } from '@/constants/carepulse-theme';
 
 export default function ProfileScreen() {
   const { userName, role, identifier } = useUser();
   const { logout } = useAuth();
 
-  const handleLogout = async () => {
-    await logout();
-  };
-
   return (
-    <View style={styles.container}>
-      <View style={styles.contentContainer}>
-        <ScrollView style={styles.scrollView} showsVerticalScrollIndicator={false}>
-          <View style={styles.card}>
-            <View style={styles.header}>
-              <View style={styles.avatarLarge}>
-                <UserCircle size={48} color="#3b82f6" />
-              </View>
-              <Text style={styles.userName}>{userName}</Text>
-              <View style={styles.roleBadge}>
-                <Text style={styles.roleText}>{role.charAt(0).toUpperCase() + role.slice(1)}</Text>
-              </View>
+    <View style={styles.screen}>
+      <Stack.Screen options={{ headerShown: false }} />
+      <View style={styles.content}>
+        <View style={styles.profileCard}>
+          <View style={styles.avatarLarge}>
+            <UserCircle size={40} color={cp.primaryContainer} />
+          </View>
+          <Text style={styles.userName}>{userName}</Text>
+          <View style={styles.roleBadge}>
+            <Text style={styles.roleText}>{role.charAt(0).toUpperCase() + role.slice(1)}</Text>
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Account Settings</Text>
+          <View style={styles.docRow}>
+            <View style={[styles.iconBox, styles.iconBlue]}>
+              <Shield size={15} color={cp.primaryContainer} />
+            </View>
+            <View style={styles.rowText}>
+              <Text style={styles.docName}>Role & Permissions</Text>
+              <Text style={styles.docSub} numberOfLines={1}>
+                Doctor — full clinical access{identifier ? ` · ${identifier}` : ''}
+              </Text>
             </View>
           </View>
-
-          <View style={styles.card}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Account Settings</Text>
+          <TouchableOpacity style={[styles.docRow, styles.docRowLast]}>
+            <View style={[styles.iconBox, styles.iconBlue]}>
+              <Bell size={15} color={cp.primaryContainer} />
             </View>
-            <View style={styles.docRow}>
-              <View style={[styles.iconBox, { backgroundColor: '#eff6ff' }]}>
-                <Shield size={16} color="#3b82f6" />
-              </View>
-              <View style={{ flex: 1, marginLeft: 10 }}>
-                <Text style={styles.docName}>Role & Permissions</Text>
-                <Text style={styles.docSub}>
-                  Doctor — full clinical access
-                  {identifier ? ` · ${identifier}` : ''}
-                </Text>
-              </View>
+            <View style={styles.rowText}>
+              <Text style={styles.docName}>Notifications</Text>
+              <Text style={styles.docSub}>Manage alert preferences</Text>
             </View>
+            <ChevronRight size={16} color="#94a3b8" />
+          </TouchableOpacity>
+        </View>
 
-            <TouchableOpacity style={styles.docRow}>
-              <View style={[styles.iconBox, { backgroundColor: '#eff6ff' }]}>
-                <Bell size={16} color="#3b82f6" />
-              </View>
-              <View style={{ flex: 1, marginLeft: 10 }}>
-                <Text style={styles.docName}>Notifications</Text>
-                <Text style={styles.docSub}>Manage alert preferences</Text>
-              </View>
-              <ChevronRight size={18} color="#94a3b8" />
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.card}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Support</Text>
+        <View style={[styles.card, styles.cardGrow]}>
+          <Text style={styles.cardTitle}>Support</Text>
+          <TouchableOpacity style={styles.docRow}>
+            <View style={[styles.iconBox, styles.iconMuted]}>
+              <HelpCircle size={15} color={cp.onSurfaceVariant} />
             </View>
-            <TouchableOpacity style={styles.docRow}>
-              <View style={[styles.iconBox, { backgroundColor: '#f1f5f9' }]}>
-                <HelpCircle size={16} color="#64748b" />
-              </View>
-              <View style={{ flex: 1, marginLeft: 10 }}>
-                <Text style={styles.docName}>Help & Documentation</Text>
-                <Text style={styles.docSub}>User guides and FAQs</Text>
-              </View>
-              <ChevronRight size={18} color="#94a3b8" />
-            </TouchableOpacity>
-          </View>
+            <View style={styles.rowText}>
+              <Text style={styles.docName}>Help & Documentation</Text>
+              <Text style={styles.docSub}>User guides and FAQs</Text>
+            </View>
+            <ChevronRight size={16} color="#94a3b8" />
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.docRow, styles.docRowLast]} onPress={() => logout()}>
+            <View style={[styles.iconBox, styles.iconDanger]}>
+              <LogOut size={15} color={cp.error} />
+            </View>
+            <View style={styles.rowText}>
+              <Text style={[styles.docName, styles.logoutText]}>Log Out</Text>
+            </View>
+            <ChevronRight size={16} color="#94a3b8" />
+          </TouchableOpacity>
+        </View>
 
-          <View style={styles.card}>
-            <TouchableOpacity style={[styles.docRow, { borderBottomWidth: 0 }]} onPress={handleLogout}>
-              <View style={[styles.iconBox, { backgroundColor: '#fee2e2' }]}>
-                <LogOut size={16} color="#dc2626" />
-              </View>
-              <View style={{ flex: 1, marginLeft: 10 }}>
-                <Text style={[styles.docName, { color: '#dc2626' }]}>Log Out</Text>
-              </View>
-              <ChevronRight size={18} color="#94a3b8" />
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.footer}>
-            <Text style={styles.footerText}>Clinical Management System</Text>
-            <Text style={styles.footerVersion}>Version 1.0.0</Text>
-          </View>
-
-          <View style={{ height: 40 }} />
-        </ScrollView>
+        <View style={styles.footer}>
+          <Text style={styles.footerText}>Diabetes Care Hub · v1.0.0</Text>
+        </View>
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#eff6ff' },
-  contentContainer: { flex: 1, padding: 12, gap: 12 },
-  scrollView: { flex: 1 },
-  card: {
-    marginBottom: 12,
-    backgroundColor: '#fff', borderRadius: 16, padding: 12,
-    shadowColor: '#000', shadowOpacity: 0.03, shadowRadius: 4, elevation: 1,
+  screen: { flex: 1, backgroundColor: cp.background, overflow: 'hidden' },
+  content: {
+    flex: 1,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 12,
+    gap: 10,
+    minHeight: 0,
   },
-  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  cardTitle: { fontSize: 13, fontWeight: '700', color: '#3b82f6' },
-  header: { paddingVertical: 16, alignItems: 'center' },
+  profileCard: {
+    alignItems: 'center',
+    backgroundColor: cp.surfaceContainerLowest,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: cp.cardBorder,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
+    flexShrink: 0,
+  },
   avatarLarge: {
-    width: 72, height: 72, borderRadius: 36, backgroundColor: '#eff6ff',
-    alignItems: 'center', justifyContent: 'center', marginBottom: 10,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: cp.surfaceContainerLow,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
   },
-  userName: { fontSize: 18, fontWeight: '700', color: '#1e293b', marginBottom: 6 },
-  roleBadge: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 20, backgroundColor: '#eff6ff' },
-  roleText: { fontSize: 12, fontWeight: '700', color: '#3b82f6' },
+  userName: { fontSize: 17, fontWeight: '700', color: cp.onSurface, marginBottom: 6 },
+  roleBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: cp.surfaceContainerLow,
+  },
+  roleText: { fontSize: 11, fontWeight: '700', color: cp.primaryContainer },
+  card: {
+    backgroundColor: cp.surfaceContainerLowest,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: cp.cardBorder,
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 4,
+    flexShrink: 0,
+  },
+  cardGrow: { flex: 1, minHeight: 0, justifyContent: 'flex-start' },
+  cardTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: cp.primaryContainer,
+    marginBottom: 6,
+  },
   docRow: {
-    flexDirection: 'row', alignItems: 'center', paddingVertical: 10,
-    borderBottomWidth: 1, borderBottomColor: '#f8fafc',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f5f9',
+    gap: 10,
   },
-  iconBox: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  docName: { fontSize: 12, fontWeight: '600', color: '#1e293b' },
-  docSub: { fontSize: 11, color: '#64748b', marginTop: 2 },
+  docRowLast: { borderBottomWidth: 0 },
+  iconBox: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconBlue: { backgroundColor: cp.surfaceContainerLow },
+  iconMuted: { backgroundColor: '#f1f5f9' },
+  iconDanger: { backgroundColor: '#fee2e2' },
+  rowText: { flex: 1, minWidth: 0 },
+  docName: { fontSize: 12, fontWeight: '600', color: cp.onSurface },
+  docSub: { fontSize: 10, color: cp.onSurfaceVariant, marginTop: 1 },
+  logoutText: { color: cp.error },
   footer: {
     alignItems: 'center',
-    paddingBottom: 20,
+    paddingTop: 4,
+    flexShrink: 0,
   },
-  footerText: {
-    fontSize: 12,
-    color: '#64748b',
-    fontWeight: '500',
-    marginBottom: 2,
-  },
-  footerVersion: {
-    fontSize: 11,
-    color: '#94a3b8',
-    fontWeight: '500',
-  },
+  footerText: { fontSize: 10, color: cp.onSurfaceVariant, fontWeight: '500' },
 });

@@ -1,7 +1,7 @@
 import asyncio
 from functools import partial
 
-from fastapi import FastAPI, File, UploadFile, Depends, HTTPException, Request, Query, Form
+from fastapi import FastAPI, File, UploadFile, Depends, HTTPException, Request, Query, Form, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -16,8 +16,9 @@ import pipeline_store
 import clinical_pipeline
 import datetime
 import uuid
-from seed_demo import seed_demo_if_empty
+import json
 from migrate_finance import migrate_finance_schema
+from websocket_manager import manager as ws_manager
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -75,18 +76,6 @@ def get_db():
     finally:
         db.close()
 
-@app.on_event("startup")
-def startup_seed_demo():
-    """Populate SQLite with demo patients/appointments when the DB is empty."""
-    db = SessionLocal()
-    try:
-        seed_demo_if_empty(db)
-    except Exception as e:
-        logger.warning("Demo seed skipped: %s", e)
-    finally:
-        db.close()
-
-
 @app.get("/health")
 def health_check():
     """Lightweight check for the mobile app / load balancers."""
@@ -101,6 +90,46 @@ def health_check():
         )
     finally:
         db.close()
+
+
+@app.post("/auth/signup", response_model=schemas.AuthSession)
+def signup_staff(body: schemas.StaffSignup, db: Session = Depends(get_db)):
+    created, err = crud.create_staff_account(db, body)
+    if created is None:
+        raise HTTPException(status_code=400, detail=err or "Could not create account")
+    return schemas.AuthSession(
+        role=created.role.value,
+        userId=created.id,
+        userName=created.name,
+        identifier=created.email,
+        phone=created.phone,
+        specialty=created.specialty,
+    )
+
+
+@app.post("/auth/login", response_model=schemas.AuthSession)
+def login_staff(body: schemas.StaffLogin, db: Session = Depends(get_db)):
+    row, err = crud.authenticate_staff(db, body.email, body.password)
+    if row is None:
+        raise HTTPException(status_code=401, detail=err or "Login failed")
+    return schemas.AuthSession(
+        role=row.role.value,
+        userId=row.id,
+        userName=row.name,
+        identifier=row.email,
+        phone=row.phone,
+        specialty=row.specialty,
+    )
+
+
+@app.get("/staff/doctors", response_model=List[schemas.StaffPublic])
+def list_doctors(db: Session = Depends(get_db)):
+    return crud.list_doctors(db)
+
+
+@app.get("/staff/", response_model=List[schemas.StaffPublic])
+def list_staff(role: Optional[str] = Query(default=None), db: Session = Depends(get_db)):
+    return crud.list_staff(db, role=role)
 
 
 @app.get("/health/ocr")
@@ -133,6 +162,19 @@ def ocr_health_check():
 def read_root():
     return {"message": "Welcome to the Doctor System API"}
 
+
+@app.get("/news/diabetes", response_model=List[schemas.PubMedArticle])
+def diabetes_research_news(limit: int = Query(8, ge=1, le=20)):
+    """Latest diabetes-related articles from PubMed."""
+    from pubmed_service import fetch_diabetes_articles
+
+    try:
+        return fetch_diabetes_articles(limit=limit)
+    except Exception as e:
+        logger.error("PubMed fetch failed: %s", e, exc_info=True)
+        raise HTTPException(status_code=502, detail=f"PubMed unavailable: {e}") from e
+
+
 # Patients
 @app.post("/patients/", response_model=schemas.Patient)
 def create_patient(patient: schemas.PatientCreate, db: Session = Depends(get_db)):
@@ -142,7 +184,14 @@ def create_patient(patient: schemas.PatientCreate, db: Session = Depends(get_db)
     return crud.create_patient(db=db, patient=patient)
 
 @app.get("/patients/", response_model=List[schemas.Patient])
-def read_patients(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
+def read_patients(
+    skip: int = 0,
+    limit: int = 100,
+    q: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    if q and q.strip():
+        return crud.search_patients(db, q=q.strip(), skip=skip, limit=min(limit, 50))
     return crud.get_patients(db, skip=skip, limit=limit)
 
 
@@ -270,21 +319,38 @@ def read_consultation_reports(patient_id: str, db: Session = Depends(get_db)):
 
 # Appointments
 @app.get("/appointments/", response_model=List[schemas.Appointment])
-def read_appointments(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
-    return crud.get_appointments(db, skip=skip, limit=limit)
+def read_appointments(
+    skip: int = 0,
+    limit: int = 100,
+    doctor_id: Optional[str] = Query(default=None),
+    date: Optional[str] = Query(default=None),
+    from_date: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    return crud.get_appointments(
+        db,
+        skip=skip,
+        limit=limit,
+        doctor_id=doctor_id,
+        date=date,
+        from_date=from_date,
+    )
 
 @app.post("/appointments/", response_model=schemas.Appointment)
 def create_appointment(appointment: schemas.AppointmentCreate, db: Session = Depends(get_db)):
-    return crud.create_appointment(db=db, appointment=appointment)
+    created = crud.create_appointment(db=db, appointment=appointment)
+    if created is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    return created
 
 
 @app.patch("/appointments/{appointment_id}", response_model=schemas.Appointment)
-def patch_appointment_finance(
+def patch_appointment(
     appointment_id: str,
-    patch: schemas.AppointmentFinancePatch,
+    patch: schemas.AppointmentPatch,
     db: Session = Depends(get_db),
 ):
-    a = crud.update_appointment_finance(db, appointment_id, patch)
+    a = crud.update_appointment(db, appointment_id, patch)
     if a is None:
         raise HTTPException(status_code=404, detail="Appointment not found")
     return a
@@ -501,6 +567,175 @@ def read_alerts(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
 @app.post("/alerts/", response_model=schemas.Alert)
 def create_alert(alert: schemas.AlertCreate, db: Session = Depends(get_db)):
     return crud.create_alert(db=db, alert=alert)
+
+@app.patch("/alerts/{alert_id}", response_model=schemas.Alert)
+def patch_alert_read(alert_id: str, patch: schemas.AlertReadPatch, db: Session = Depends(get_db)):
+    updated = crud.update_alert_read(db, alert_id, patch.read)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    return updated
+
+# ---------------------------------------------------------------------------
+# Messaging (staff = doctor ↔ receptionist, patient = doctor ↔ patient portal)
+# ---------------------------------------------------------------------------
+
+@app.get("/messages/staff/", response_model=List[schemas.StaffMessage])
+def read_staff_messages(
+    user_id: str = Query(..., description="Current user id (d1 or r1)"),
+    peer_id: str = Query(..., description="Conversation peer id"),
+    db: Session = Depends(get_db),
+):
+    return crud.get_staff_messages(db, user_id, peer_id)
+
+
+@app.post("/messages/staff/", response_model=schemas.StaffMessage)
+async def create_staff_message_rest(body: schemas.StaffMessageCreate, db: Session = Depends(get_db)):
+    msg_id = f"sm-{uuid.uuid4().hex[:10]}"
+    saved = crud.create_staff_message(db, body, msg_id)
+    payload = schemas.StaffMessage.model_validate(saved).model_dump()
+    await ws_manager.broadcast_users(
+        [body.senderId, body.recipientId],
+        {"type": "staff_message", "message": payload},
+    )
+    return saved
+
+
+@app.patch("/messages/staff/read")
+def mark_staff_read(
+    user_id: str = Query(...),
+    peer_id: str = Query(...),
+    db: Session = Depends(get_db),
+):
+    count = crud.mark_staff_messages_read(db, user_id, peer_id)
+    return {"ok": True, "marked": count}
+
+
+@app.get("/messages/staff/unread-count")
+def staff_unread_count(user_id: str = Query(...), db: Session = Depends(get_db)):
+    return {"count": crud.count_unread_staff(db, user_id)}
+
+
+@app.get("/messages/patient/threads", response_model=List[schemas.PatientThreadSummary])
+def patient_threads(doctor_id: str = Query(...), db: Session = Depends(get_db)):
+    return crud.get_patient_threads(db, doctor_id)
+
+
+@app.get("/messages/patient/", response_model=List[schemas.PatientMessage])
+def read_patient_messages(
+    doctor_id: str = Query(...),
+    patient_id: str = Query(...),
+    db: Session = Depends(get_db),
+):
+    return crud.get_patient_messages(db, doctor_id, patient_id)
+
+
+@app.post("/messages/patient/", response_model=schemas.PatientMessage)
+async def create_patient_message_rest(body: schemas.PatientMessageCreate, db: Session = Depends(get_db)):
+    msg_id = f"pm-{uuid.uuid4().hex[:10]}"
+    saved = crud.create_patient_message(db, body, msg_id)
+    payload = schemas.PatientMessage.model_validate(saved).model_dump()
+    await ws_manager.send_to_user(body.doctorId, {"type": "patient_message", "message": payload})
+    return saved
+
+
+@app.patch("/messages/patient/read")
+def mark_patient_read(
+    doctor_id: str = Query(...),
+    patient_id: str = Query(...),
+    db: Session = Depends(get_db),
+):
+    count = crud.mark_patient_thread_read(db, doctor_id, patient_id)
+    return {"ok": True, "marked": count}
+
+
+@app.get("/messages/patient/unread-count")
+def patient_unread_count(doctor_id: str = Query(...), db: Session = Depends(get_db)):
+    return {"count": crud.count_unread_patient(db, doctor_id)}
+
+
+@app.websocket("/ws/messages")
+async def websocket_messages(websocket: WebSocket, userId: str = Query(...)):
+  """Real-time staff messaging. Patient portal will subscribe on a separate channel later."""
+  db = SessionLocal()
+  try:
+    await ws_manager.connect(userId, websocket)
+    await websocket.send_text(json.dumps({"type": "connected", "userId": userId}))
+
+    while True:
+      raw = await websocket.receive_text()
+      try:
+        data = json.loads(raw)
+      except json.JSONDecodeError:
+        continue
+
+      msg_type = data.get("type")
+
+      if msg_type == "send_staff":
+        body = data.get("body", "").strip()
+        recipient_id = data.get("recipientId")
+        if not body or not recipient_id:
+          continue
+        sender_name = data.get("senderName") or crud.get_staff_name(db, userId)
+        recipient_name = data.get("recipientName") or crud.get_staff_name(db, recipient_id)
+        create = schemas.StaffMessageCreate(
+          senderId=userId,
+          senderName=sender_name,
+          recipientId=recipient_id,
+          recipientName=recipient_name,
+          body=body,
+        )
+        msg_id = f"sm-{uuid.uuid4().hex[:10]}"
+        saved = crud.create_staff_message(db, create, msg_id)
+        payload = schemas.StaffMessage.model_validate(saved).model_dump()
+        event = {"type": "staff_message", "message": payload}
+        await ws_manager.broadcast_users([userId, recipient_id], event)
+
+      elif msg_type == "mark_staff_read":
+        peer_id = data.get("peerId")
+        if peer_id:
+          crud.mark_staff_messages_read(db, userId, peer_id)
+          await ws_manager.broadcast_users(
+            [userId, peer_id],
+            {"type": "staff_read", "userId": userId, "peerId": peer_id},
+          )
+
+      elif msg_type == "send_patient":
+        # Doctor sends to patient thread; stored for future patient portal delivery
+        body = data.get("body", "").strip()
+        patient_id = data.get("patientId")
+        patient_name = data.get("patientName", "")
+        doctor_id = data.get("doctorId", userId)
+        if not body or not patient_id:
+          continue
+        create = schemas.PatientMessageCreate(
+          patientId=patient_id,
+          patientName=patient_name,
+          doctorId=doctor_id,
+          senderRole="doctor",
+          body=body,
+        )
+        msg_id = f"pm-{uuid.uuid4().hex[:10]}"
+        saved = crud.create_patient_message(db, create, msg_id)
+        payload = schemas.PatientMessage.model_validate(saved).model_dump()
+        await ws_manager.send_to_user(userId, {"type": "patient_message", "message": payload})
+
+      elif msg_type == "mark_patient_read":
+        patient_id = data.get("patientId")
+        doctor_id = data.get("doctorId", userId)
+        if patient_id:
+          crud.mark_patient_thread_read(db, doctor_id, patient_id)
+          await ws_manager.send_to_user(
+            userId,
+            {"type": "patient_read", "doctorId": doctor_id, "patientId": patient_id},
+          )
+
+  except WebSocketDisconnect:
+    ws_manager.disconnect(userId, websocket)
+  except Exception as e:
+    logger.warning("WebSocket error for %s: %s", userId, e)
+    ws_manager.disconnect(userId, websocket)
+  finally:
+    db.close()
 
 # AI Notifications
 @app.get("/ai-notifications/", response_model=List[schemas.AiNotification])

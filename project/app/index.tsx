@@ -1,11 +1,9 @@
 import { Redirect } from 'expo-router';
 import { View, ActivityIndicator, StyleSheet } from 'react-native';
 import { useAuth } from '@/contexts/auth-context';
-import { useUser } from '@/contexts/user-context';
 
 export default function Index() {
-  const { isReady, isAuthenticated } = useAuth();
-  const { role } = useUser();
+  const { isReady, isAuthenticated, session } = useAuth();
 
   if (!isReady) {
     return (
@@ -19,7 +17,7 @@ export default function Index() {
     return <Redirect href="/login" />;
   }
 
-  if (role === 'receptionist') {
+  if (session?.role === 'receptionist') {
     return <Redirect href="/receptionist" />;
   }
 

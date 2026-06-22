@@ -1,7 +1,7 @@
 import { StyleSheet, Text, View, ScrollView, TouchableOpacity, TextInput } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { Search, User, ChevronRight } from 'lucide-react-native';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { PatientStatus, Patient } from '@/types/medical';
 import { apiFetch } from '@/services/api';
 
@@ -11,37 +11,37 @@ export default function PatientsScreen() {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    let mounted = true;
+  const reload = useCallback(() => {
     setLoading(true);
-    apiFetch<Patient[]>('/patients/')
-      .then((data) => {
-        if (mounted) setPatients(data);
-      })
+    return apiFetch<Patient[]>('/patients/')
+      .then(setPatients)
       .catch((e) => {
         console.error('Failed to load patients:', e);
-        if (mounted) setPatients([]);
+        setPatients([]);
       })
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-    return () => {
-      mounted = false;
-    };
+      .finally(() => setLoading(false));
   }, []);
 
+  useFocusEffect(
+    useCallback(() => {
+      reload();
+    }, [reload])
+  );
+
   const filteredPatients = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return patients.filter((patient) => {
       const matchesSearch =
-        patient.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        patient.phone.includes(searchQuery) ||
-        patient.email.toLowerCase().includes(searchQuery.toLowerCase());
+        !q ||
+        patient.name.toLowerCase().includes(q) ||
+        (patient.phone || '').includes(searchQuery) ||
+        (patient.email || '').toLowerCase().includes(q);
 
       const matchesStatus = statusFilter === 'all' || patient.status === statusFilter;
 
       return matchesSearch && matchesStatus;
     });
-  }, [searchQuery, statusFilter]);
+  }, [searchQuery, statusFilter, patients]);
 
   const getStatusColor = (status: PatientStatus) => {
     switch (status) {
@@ -128,9 +128,6 @@ export default function PatientsScreen() {
 
         <ScrollView style={styles.scrollView} showsVerticalScrollIndicator={false}>
           <View style={styles.card}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Patients</Text>
-            </View>
             {loading ? (
               <View style={styles.emptyState}>
                 <Text style={styles.emptyText}>Loading patients…</Text>
@@ -201,8 +198,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff', borderRadius: 16, padding: 12,
     shadowColor: '#000', shadowOpacity: 0.03, shadowRadius: 4, elevation: 1,
   },
-  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  cardTitle: { fontSize: 13, fontWeight: '700', color: '#3b82f6' },
   docRow: {
     flexDirection: 'row', alignItems: 'center', paddingVertical: 10,
     borderBottomWidth: 1, borderBottomColor: '#f8fafc',

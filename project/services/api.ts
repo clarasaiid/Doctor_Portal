@@ -21,6 +21,13 @@ export function getApiBaseUrl() {
   return "http://127.0.0.1:8000";
 }
 
+/** WebSocket base URL matching `getApiBaseUrl()`. */
+export function getWsBaseUrl() {
+  const http = getApiBaseUrl();
+  if (http.startsWith('https://')) return http.replace('https://', 'wss://');
+  return http.replace('http://', 'ws://');
+}
+
 export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
   const base = getApiBaseUrl();
   const url = `${base}${path.startsWith("/") ? path : `/${path}`}`;

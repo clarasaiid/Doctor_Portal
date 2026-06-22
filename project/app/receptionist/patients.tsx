@@ -1,9 +1,17 @@
-import { StyleSheet, Text, View, ScrollView, TouchableOpacity, TextInput } from 'react-native';
-import { Stack, router } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
-import { Search, User, ChevronRight, Plus } from 'lucide-react-native';
+import {
+  StyleSheet,
+  Text,
+  View,
+  ScrollView,
+  TouchableOpacity,
+  TextInput,
+} from 'react-native';
+import { Stack, router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Search, ChevronRight, Plus } from 'lucide-react-native';
 import type { Patient, PatientStatus } from '@/types/medical';
 import { apiFetch } from '@/services/api';
+import { PLACEHOLDER_COLOR, PH } from '@/constants/forms';
 
 export default function ReceptionistPatients() {
   const [patients, setPatients] = useState<Patient[]>([]);
@@ -11,13 +19,23 @@ export default function ReceptionistPatients() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<PatientStatus | 'all'>('all');
 
-  useEffect(() => {
+  const reload = useCallback(() => {
     setLoading(true);
     apiFetch<Patient[]>('/patients/')
       .then(setPatients)
       .catch(() => setPatients([]))
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  useFocusEffect(
+    useCallback(() => {
+      reload();
+    }, [reload])
+  );
 
   const filtered = useMemo(() => {
     return patients.filter((p) => {
@@ -53,7 +71,7 @@ export default function ReceptionistPatients() {
             <Text style={styles.title}>Patients</Text>
             <Text style={styles.sub}>Register, search, open records</Text>
           </View>
-          <TouchableOpacity style={styles.addBtn} activeOpacity={0.9}>
+          <TouchableOpacity style={styles.addBtn} activeOpacity={0.9} onPress={() => router.push('/receptionist/newpatient')}>
             <Plus size={18} color="#fff" />
             <Text style={styles.addBtnText}>Add</Text>
           </TouchableOpacity>
@@ -63,8 +81,8 @@ export default function ReceptionistPatients() {
           <Search size={20} color="#64748b" />
           <TextInput
             style={styles.searchInput}
-            placeholder="Search name, phone, email, ID"
-            placeholderTextColor="#94a3b8"
+            placeholder={PH.searchPatients}
+            placeholderTextColor={PLACEHOLDER_COLOR}
             value={searchQuery}
             onChangeText={setSearchQuery}
           />
@@ -95,7 +113,7 @@ export default function ReceptionistPatients() {
                 <TouchableOpacity
                   key={p.id}
                   style={styles.row}
-                  onPress={() => router.push(`/(tabs)/patients/${p.id}`)}
+                  onPress={() => router.push(`/patient/${p.id}`)}
                 >
                   <View style={[styles.dot, { backgroundColor: statusColor(p.status) }]} />
                   <View style={{ flex: 1 }}>

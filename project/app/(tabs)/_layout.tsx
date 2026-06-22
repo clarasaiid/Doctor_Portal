@@ -1,39 +1,42 @@
 import { Tabs, Redirect } from "expo-router";
-import { LayoutDashboard, FileText, Calendar, UserCircle, Wallet } from "lucide-react-native";
+import { LayoutDashboard, FileText, UserCircle, Wallet } from "lucide-react-native";
 import React from "react";
 import { View, StyleSheet, ActivityIndicator } from "react-native";
 import TopNavHeader from "@/components/TopNavHeader";
+import DoctorSidebar from "@/components/DoctorSidebar";
 import { useAuth } from "@/contexts/auth-context";
-import { useUser } from "@/contexts/user-context";
+import { cp } from "@/constants/carepulse-theme";
 
 export default function TabLayout() {
-  const { isReady, isAuthenticated } = useAuth();
-  const { role } = useUser();
+  const { isReady, isAuthenticated, session } = useAuth();
 
   if (!isReady) {
     return (
       <View style={styles.boot}>
-        <ActivityIndicator size="large" color="#3b82f6" />
+        <ActivityIndicator size="large" color={cp.primary} />
       </View>
     );
   }
   if (!isAuthenticated) {
     return <Redirect href="/login" />;
   }
-  if (role === "receptionist") {
+  if (session?.role === "receptionist") {
     return <Redirect href="/receptionist" />;
   }
 
   return (
     <View style={styles.wrapper}>
-      <TopNavHeader />
-      <Tabs
+      <DoctorSidebar />
+      <View style={styles.main}>
+        <TopNavHeader />
+        <Tabs
         screenOptions={{
           tabBarActiveTintColor: "#1e40af",
           tabBarInactiveTintColor: "#64748b",
           headerShown: false,
           tabBarStyle: { display: "none" },
           tabBarLabelStyle: { fontSize: 11, fontWeight: "600" as const },
+          sceneStyle: { flex: 1, backgroundColor: cp.background },
         }}
       >
         <Tabs.Screen
@@ -53,8 +56,7 @@ export default function TabLayout() {
         <Tabs.Screen
           name="appointments"
           options={{
-            title: "Appointments",
-            tabBarIcon: ({ color }: { color: string }) => <Calendar size={24} color={color} />,
+            href: null,
           }}
         />
         <Tabs.Screen
@@ -71,18 +73,32 @@ export default function TabLayout() {
           }}
         />
         <Tabs.Screen
+          name="messages"
+          options={{
+            href: null,
+          }}
+        />
+        <Tabs.Screen
+          name="notifications"
+          options={{
+            href: null,
+          }}
+        />
+        <Tabs.Screen
           name="profile"
           options={{
             title: "Profile",
             tabBarIcon: ({ color }: { color: string }) => <UserCircle size={24} color={color} />,
           }}
         />
-      </Tabs>
+        </Tabs>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrapper: { flex: 1 },
-  boot: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#eff6ff" },
+  wrapper: { flex: 1, flexDirection: 'row', backgroundColor: cp.background },
+  main: { flex: 1, minWidth: 0, overflow: 'hidden' },
+  boot: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: cp.background },
 });

@@ -51,10 +51,14 @@ declare module 'lucide-react-native' {
   export const Bot: LucideIcon;
   export const Settings: LucideIcon;
   export const Check: LucideIcon;
+  export const CheckCheck: LucideIcon;
   export const Circle: LucideIcon;
   export const RotateCcw: LucideIcon;
   export const Building2: LucideIcon;
   export const UserRound: LucideIcon;
+  export const Send: LucideIcon;
+  export const Wifi: LucideIcon;
+  export const WifiOff: LucideIcon;
   export const ClipboardList: LucideIcon;
   export const ListOrdered: LucideIcon;
   export const List: LucideIcon;
@@ -62,4 +66,7 @@ declare module 'lucide-react-native' {
   export const Lock: LucideIcon;
   export const UserPlus: LucideIcon;
   export const Wallet: LucideIcon;
+  export const Newspaper: LucideIcon;
+  export const ExternalLink: LucideIcon;
+  export const ChevronLeft: LucideIcon;
 }

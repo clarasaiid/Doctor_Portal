@@ -30,7 +30,7 @@ class Patient(Base):
     email = Column(String)
     insurance = Column(String, nullable=True)
     status = Column(SQLEnum(PatientStatus))
-    assignedDoctorId = Column(String)
+    assignedDoctorId = Column(String, nullable=True)
     lastVisit = Column(String) # Storing as string to match frontend '2024-05-15'
     chronicDiseases = Column(JSON, default=[])
     allergies = Column(JSON, default=[])
@@ -211,3 +211,48 @@ class AiNotification(Base):
 
     # Optional patient relationship if patientId is valid
     patient_id_fk = Column(String, ForeignKey("patients.id"), nullable=True)
+
+
+class StaffRole(str, enum.Enum):
+    doctor = "doctor"
+    receptionist = "receptionist"
+
+
+class Staff(Base):
+    __tablename__ = "staff"
+
+    id = Column(String, primary_key=True, index=True)
+    role = Column(SQLEnum(StaffRole), index=True)
+    name = Column(String)
+    email = Column(String, unique=True, index=True)
+    passwordHash = Column(String)
+    phone = Column(String, nullable=True)
+    specialty = Column(String, nullable=True)
+    createdAt = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class StaffMessage(Base):
+    __tablename__ = "staff_messages"
+
+    id = Column(String, primary_key=True, index=True)
+    senderId = Column(String, index=True)
+    senderName = Column(String)
+    recipientId = Column(String, index=True)
+    recipientName = Column(String)
+    body = Column(Text)
+    read = Column(Boolean, default=False)
+    createdAt = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class PatientMessage(Base):
+    """Stored for doctor portal; patient portal will connect later."""
+    __tablename__ = "patient_messages"
+
+    id = Column(String, primary_key=True, index=True)
+    patientId = Column(String, ForeignKey("patients.id"), index=True)
+    patientName = Column(String)
+    doctorId = Column(String, index=True)
+    senderRole = Column(String)  # patient | doctor
+    body = Column(Text)
+    read = Column(Boolean, default=False)
+    createdAt = Column(DateTime, default=datetime.datetime.utcnow)

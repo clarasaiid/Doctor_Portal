@@ -1,18 +1,14 @@
-import { StyleSheet, Text, View, TouchableOpacity, Modal, ScrollView, TextInput, Platform, ActivityIndicator, Image, Alert } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, ScrollView, TextInput, Platform, ActivityIndicator, Image, Alert, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, Stack } from 'expo-router';
+import { useLocalSearchParams, Stack, router, useSegments } from 'expo-router';
 import { Audio } from 'expo-av';
 import Svg, { Polyline, Circle as SvgCircle, G, Text as SvgText, Path, Defs, LinearGradient, Stop } from 'react-native-svg';
 import {
   User,
-  Phone,
   Pill,
-  Plus,
-  X,
-  Check,
-  Circle,
   RotateCcw,
   ChevronRight,
+  ChevronLeft,
   FileText,
   TrendingUp,
   TrendingDown,
@@ -21,12 +17,21 @@ import {
   Square,
   Save,
   Upload,
+  PenSquare,
+  History,
+  Play,
+  Sparkles,
+  MoreVertical,
+  CalendarCheck,
+  FlaskConical,
+  Filter,
 } from 'lucide-react-native';
+import { cp } from '@/constants/carepulse-theme';
 import * as ImagePicker from 'expo-image-picker';
-import { labValueHistory, reportTitleToMetrics } from '@/mocks/medical-data';
-import drugNames from '@/data/drug-names.json';
 import { useUser } from '@/contexts/user-context';
-import { useState, useRef, useEffect } from 'react';
+import { DetailModal } from '@/components/DetailModal';
+import { PrescriptionModal } from '@/components/PrescriptionModal';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import type {
   Patient,
   Visit,
@@ -53,6 +58,14 @@ import {
   riskLevelColor,
 } from '@/utils/ocr-report-display';
 import type { FullPipelineResult } from '@/services/clinical-pipeline-service';
+import { formatGender, formatVisitNotes } from '@/utils/visit-display';
+import {
+  PATIENT_DETAIL_DEMO_MODE,
+  DEMO_PATIENT_DISPLAY_NAME,
+  DEMO_CONSULTATION_REPORTS,
+  DEMO_MEDICAL_REPORTS,
+  DEMO_VITALS,
+} from '@/constants/patient-detail-demo';
 
 const EMPTY_CONSULTATION_REPORT: ConsultationStructuredReport = {
   chief_complaint: '',
@@ -77,6 +90,14 @@ type ModalType =
   | 'uploadReport'
   | 'ocrReportDetail'
   | null;
+
+function parseMedLine(med: string): { name: string; dose: string } {
+  const dash = med.indexOf(' - ');
+  if (dash >= 0) {
+    return { name: med.slice(0, dash).trim(), dose: med.slice(dash + 3).trim() };
+  }
+  return { name: med, dose: '' };
+}
 
 function ocrReportTitle(r: MedicalReportExtraction): string {
   return ocrReportDisplayTitle(r);
@@ -109,10 +130,6 @@ function enrichReportWithPipeline(r: MedicalReportExtraction): MedicalReportExtr
     progression_forecast: inf.progression_forecast as MedicalReportExtraction['progression_forecast'],
     pipeline: r.pipeline ?? (sj?.pipeline as string[] | undefined),
   };
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 function getTrend(values: number[]): 'up' | 'down' | 'stable' {
@@ -297,28 +314,25 @@ const chartStyles = StyleSheet.create({
 
 export default function PatientCockpitScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { userName } = useUser();
+  const segments = useSegments();
+  const underDoctorTabs = segments[0] === '(tabs)';
+  const { width: screenWidth } = useWindowDimensions();
+  const isWide = screenWidth >= 1024;
+  const { userName, userId } = useUser();
   const [activeModal, setActiveModal] = useState<ModalType>(null);
   const [selectedLabReport, setSelectedLabReport] = useState<LabReport | null>(null);
   const [patient, setPatient] = useState<Patient | null>(null);
   const [patientVisits, setPatientVisits] = useState<Visit[]>([]);
   const [patientReports, setPatientReports] = useState<LabReport[]>([]);
   const [loading, setLoading] = useState(false);
-  const [prescriptionText, setPrescriptionText] = useState('');
+  const [prescriptionPrefill, setPrescriptionPrefill] = useState('');
+  const [prescriptionSessionKey, setPrescriptionSessionKey] = useState(0);
   const [prescriptionHistory, setPrescriptionHistory] = useState<Prescription[]>([]);
   const [consultationHistory, setConsultationHistory] = useState<ConsultationReportRecord[]>([]);
   const [consultationTranscript, setConsultationTranscript] = useState('');
   const [consultationKeywords, setConsultationKeywords] = useState<string[]>([]);
   const [consultationReport, setConsultationReport] =
     useState<ConsultationStructuredReport>(EMPTY_CONSULTATION_REPORT);
-  const [addedMeds, setAddedMeds] = useState<string[]>([]);
-  const [suggestions, setSuggestions] = useState<string[]>([]);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-  const [pendingDosageFor, setPendingDosageFor] = useState<string | null>(null);
-  const [dosageInput, setDosageInput] = useState('');
-  const parseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const suggestionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dosageInputRef = useRef<TextInput>(null);
   const recordingRef = useRef<unknown>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -326,22 +340,8 @@ export default function PatientCockpitScreen() {
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [lastTranscript, setLastTranscript] = useState('');
-  const [isSavingPrescription, setIsSavingPrescription] = useState(false);
   const [isSavingConsultation, setIsSavingConsultation] = useState(false);
-  const drugs = drugNames as string[];
 
-  useEffect(() => () => {
-    if (parseTimeoutRef.current) clearTimeout(parseTimeoutRef.current);
-  }, []);
-
-  useEffect(() => {
-    if (pendingDosageFor) {
-      const t = setTimeout(() => dosageInputRef.current?.focus(), 100);
-      return () => clearTimeout(t);
-    }
-  }, [pendingDosageFor]);
-
-  const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
   const [medicalReports, setMedicalReports] = useState<MedicalReportExtraction[]>([]);
   const [selectedOcrReport, setSelectedOcrReport] = useState<MedicalReportExtraction | null>(null);
   const [uploadImageUri, setUploadImageUri] = useState<string | null>(null);
@@ -403,6 +403,43 @@ export default function PatientCockpitScreen() {
     };
   }, [id]);
 
+  const latestVisit = useMemo(() => patientVisits[0], [patientVisits]);
+
+  const displayConsultations =
+    PATIENT_DETAIL_DEMO_MODE && consultationHistory.length === 0
+      ? DEMO_CONSULTATION_REPORTS
+      : consultationHistory;
+
+  const displayMedicalReports =
+    PATIENT_DETAIL_DEMO_MODE && medicalReports.length === 0
+      ? DEMO_MEDICAL_REPORTS
+      : medicalReports;
+
+  const displayVitals = useMemo(() => {
+    const bp = latestVisit?.vitalSigns?.bloodPressure;
+    const hr = latestVisit?.vitalSigns?.heartRate;
+    const missingBp = !bp || bp === '—' || bp === '-';
+    const missingHr = hr == null || Number(hr) === 0;
+    if (PATIENT_DETAIL_DEMO_MODE && (missingBp || missingHr)) {
+      return {
+        bloodPressure: missingBp ? DEMO_VITALS.bloodPressure : String(bp),
+        heartRate: missingHr ? DEMO_VITALS.heartRate : hr,
+        heartRateAlert: false,
+      };
+    }
+    return {
+      bloodPressure: bp || '—',
+      heartRate: hr ?? '—',
+      heartRateAlert: missingHr,
+    };
+  }, [latestVisit]);
+
+  const latestPipelineReport = displayMedicalReports[0];
+  const latestPred = latestPipelineReport?.prediabetes_risk as {
+    risk_category?: string;
+    risk_probability?: number | string;
+  } | undefined;
+
   if (loading && !patient) {
     return (
       <View style={styles.container}>
@@ -418,13 +455,6 @@ export default function PatientCockpitScreen() {
       </View>
     );
   }
-
-  // ... (getStatusColor, appendToPrescription etc. follow)
-
-  // (Finding the render section for Lab Results)
-  // Around line 460 in original, now shifted.
-
-  const latestVisit = patientVisits[0];
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -527,120 +557,24 @@ export default function PatientCockpitScreen() {
     setActiveModal('ocrReportDetail');
   };
 
-  const latestPipelineReport = medicalReports[0];
-  const latestPred = latestPipelineReport?.prediabetes_risk as { risk_category?: string; risk_probability?: number } | undefined;
-
-  const currentMedsList = [...patient.currentMedications, ...addedMeds];
-
-  const appendToPrescription = (med: string) => {
-    setPrescriptionText((prev) => (prev ? prev + '\n' + med : med));
-    setAddedMeds((prev) => {
-      if (patient.currentMedications.includes(med) || prev.includes(med)) return prev;
-      return [...prev, med];
-    });
+  const openPrescriptionModal = (prefill = '') => {
+    setPrescriptionPrefill(prefill);
+    setPrescriptionSessionKey((k) => k + 1);
+    setActiveModal('prescription');
   };
 
-  const parseAndAddMeds = (text: string) => {
-    const lines = text.split(/\n/).map((s) => s.trim()).filter(Boolean);
-    const valid = lines.filter((l) => l.length >= 3);
-    setAddedMeds((prev) => {
-      const base = new Set(patient.currentMedications);
-      const newOnes = valid.filter((l) => !base.has(l) && !prev.includes(l));
-      return newOnes.length ? [...prev, ...newOnes] : prev;
-    });
+  const closePrescriptionModal = () => {
+    setPrescriptionPrefill('');
+    setActiveModal(null);
   };
 
-  const handlePrescriptionChange = (text: string) => {
-    setPrescriptionText(text);
-
-    if (suggestionTimeoutRef.current) clearTimeout(suggestionTimeoutRef.current);
-    suggestionTimeoutRef.current = setTimeout(() => {
-      const lines = text.split('\n');
-      const lastLine = (lines[lines.length - 1] || '').trim();
-      if (lastLine.length >= 2) {
-        const q = lastLine.toLowerCase();
-        const matches = drugs.filter((d) => d.toLowerCase().startsWith(q));
-        setSuggestions(matches.slice(0, 10));
-        setShowSuggestions(matches.length > 0);
-      } else {
-        setSuggestions([]);
-        setShowSuggestions(false);
-      }
-      suggestionTimeoutRef.current = null;
-    }, 180);
-
-    if (parseTimeoutRef.current) clearTimeout(parseTimeoutRef.current);
-    parseTimeoutRef.current = setTimeout(() => {
-      parseAndAddMeds(text);
-      parseTimeoutRef.current = null;
-    }, 1400);
-  };
-
-  const selectSuggestion = (name: string) => {
-    const lines = prescriptionText.split('\n');
-    lines[lines.length - 1] = name + ' ';
-    setPrescriptionText(lines.join('\n'));
-    setShowSuggestions(false);
-    setSuggestions([]);
-    setPendingDosageFor(name);
-    setDosageInput('');
-  };
-
-  const confirmDosageAdd = () => {
-    if (!pendingDosageFor) return;
-    const name = pendingDosageFor;
-    const dosage = dosageInput.trim();
-    const lines = prescriptionText.split('\n');
-    const fullLine = dosage ? `${name} - ${dosage}` : name;
-    lines[lines.length - 1] = fullLine;
-    setPrescriptionText(lines.join('\n') + '\n');
-    setAddedMeds((prev) => {
-      if (patient.currentMedications.includes(fullLine) || prev.includes(fullLine)) return prev;
-      return [...prev, fullLine];
-    });
-    setPendingDosageFor(null);
-    setDosageInput('');
-  };
-
-  const skipDosage = () => {
-    if (!pendingDosageFor) return;
-    const name = pendingDosageFor;
-    const lines = prescriptionText.split('\n');
-    lines[lines.length - 1] = name;
-    setPrescriptionText(lines.join('\n') + '\n');
-    setAddedMeds((prev) => {
-      if (patient.currentMedications.includes(name) || prev.includes(name)) return prev;
-      return [...prev, name];
-    });
-    setPendingDosageFor(null);
-    setDosageInput('');
-  };
-
-  const handlePrint = async () => {
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Prescription</title></head><body style="font-family: system-ui, sans-serif; padding: 24px; max-width: 600px;">
-<h2>Prescription</h2>
-<p><strong>Patient:</strong> ${escapeHtml(patient.name)}</p>
-<p><strong>Date:</strong> ${new Date().toLocaleDateString()}</p>
-<p><strong>Prescribing Physician:</strong> ${escapeHtml(userName)}</p>
-<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;"/>
-<pre style="white-space: pre-wrap; font-family: inherit; font-size: 14px; line-height: 1.5;">${escapeHtml(prescriptionText) || '(No medications prescribed)'}</pre>
-</body></html>`;
-    try {
-      // expo-print is optional: if missing, we fall back to window.print on web
-      // @ts-ignore -- module may be missing until: npx expo install expo-print
-      const Print = await import('expo-print');
-      await Print.printAsync({ html });
-    } catch {
-      if (Platform.OS === 'web' && typeof window !== 'undefined') {
-        const win = window.open('', '_blank');
-        if (win) {
-          win.document.write(html);
-          win.document.close();
-          win.print();
-          win.close();
-        }
-      }
+  const openRefillPrescription = () => {
+    const meds = patient.currentMedications;
+    if (meds.length === 0) {
+      Alert.alert('No medications', 'This patient has no current medications to refill.');
+      return;
     }
+    openPrescriptionModal(meds.join('\n'));
   };
 
   const resetConsultationDraft = () => {
@@ -788,441 +722,380 @@ export default function PatientCockpitScreen() {
     }
   };
 
-  const savePrescription = async () => {
-    if (!patient?.id) return;
-    const text = prescriptionText.trim();
-    if (!text) {
-      setVoiceError('Prescription text is empty');
-      return;
-    }
-    try {
-      setVoiceError(null);
-      setIsSavingPrescription(true);
-      const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-      const body = {
-        doctorName: userName,
-        bodyText: text,
-        transcriptText: lastTranscript || undefined,
-        medications: lines.filter((l) => /mg|ml|tablet|capsule|tab|syrup|once|twice|daily/i.test(l)),
-        notes: lines.filter((l) => !/take|before|after|daily|times|hours|sleep|food/i.test(l)).slice(0, 8).join('\n') || undefined,
-        instructions: lines.filter((l) => /take|before|after|daily|times|hours|sleep|food/i.test(l)).slice(0, 8).join('\n') || undefined,
-      };
-      const saved = await apiFetch<Prescription>(`/patients/${encodeURIComponent(patient.id)}/prescriptions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      setPrescriptionHistory((prev) => [saved, ...prev]);
-      setActiveModal(null);
-    } catch (e) {
-      console.error(e);
-      setVoiceError(e instanceof Error ? e.message : 'Failed to save prescription');
-    } finally {
-      setIsSavingPrescription(false);
-    }
-  };
+  const primaryMed = patient.currentMedications[0];
+  const primaryMedParsed = primaryMed ? parseMedLine(primaryMed) : null;
+  const displayPatientName = PATIENT_DETAIL_DEMO_MODE ? DEMO_PATIENT_DISPLAY_NAME : patient.name;
 
-  // --- MOCK DATA FOR NEW WIDGETS ---
-  const treatmentSessions = [
-    { id: 1, name: 'Session 1', status: 'completed', date: 'Jan 10' },
-    { id: 2, name: 'Session 2', status: 'completed', date: 'Jan 17' },
-    { id: 3, name: 'Session 3', status: 'next', date: 'Thu 10:00' },
-    { id: 4, name: 'Session 4', status: 'scheduled', date: 'Jan 31' },
-    { id: 5, name: 'Session 5', status: 'scheduled', date: 'Feb 07' },
-  ];
-
-  // ---------------------------------
-
-  const DetailModal = ({ title, children, visible, onClose }: { title: string, children: React.ReactNode, visible: boolean, onClose: () => void }) => (
-    <Modal animationType="slide" transparent={true} visible={visible} onRequestClose={onClose}>
-      <View style={styles.modalOverlay}>
-        <View style={styles.modalContent}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>{title}</Text>
-            <TouchableOpacity onPress={onClose} style={styles.closeButton}>
-              <X size={24} color="#64748b" />
-            </TouchableOpacity>
-          </View>
-          <ScrollView style={styles.modalScroll} keyboardShouldPersistTaps="handled">{children}</ScrollView>
-        </View>
-      </View>
-    </Modal>
-  );
-
-  return (
-    <View style={styles.container}>
-      <Stack.Screen options={{ headerShown: false }} />
-      <SafeAreaView style={styles.safeArea}>
-
-        {/* Compact Header */}
-        <View style={styles.header}>
-          <View style={styles.headerLeft}>
-            <View style={styles.avatarTiny}>
-              <User size={20} color="#64748b" />
-            </View>
-            <Text style={styles.headerName}>{patient.name}</Text>
-            <View style={styles.headerBadge}>
-              <Text style={styles.headerBadgeText}>{patient.age}y • {patient.gender}</Text>
-            </View>
-          </View>
-          <View style={styles.headerRight}>
-            <View style={styles.infoPill}>
-              <Phone size={12} color="#64748b" />
-              <Text style={styles.infoPillText}>{patient.phone}</Text>
-            </View>
-            <View style={[styles.statusTag, { backgroundColor: getStatusColor(patient.status) }]}>
-              <Text style={styles.statusTagText}>{patient.status.toUpperCase()}</Text>
-            </View>
-          </View>
-        </View>
-
-        {/* PV2: Main Dashboard Grid */}
-        <View style={styles.dashboard}>
-
-          {/* LEFT — Care, Prescription, Medications */}
-          <View style={styles.paneLeft}>
-            <View style={styles.paneHeader}>
-              <Text style={styles.paneTitle}>Care & Prescriptions</Text>
-            </View>
-            <ScrollView
-              style={styles.paneBody}
-              contentContainerStyle={styles.paneBodyScroll}
-              showsVerticalScrollIndicator
-            >
-              <View style={styles.flagsRow}>
-                {patient.allergies.length > 0 && (
-                  <View style={[styles.flagChip, { backgroundColor: '#fef2f2' }]}>
-                    <Text style={[styles.flagText, { color: '#b91c1c' }]}>Allergies ({patient.allergies.length})</Text>
-                  </View>
-                )}
-                {patient.chronicDiseases.length > 0 && (
-                  <View style={[styles.flagChip, { backgroundColor: '#eff6ff' }]}>
-                    <Text style={[styles.flagText, { color: '#1d4ed8' }]}>Chronic ({patient.chronicDiseases.length})</Text>
+  const pageBody = (
+    <>
+          {/* Patient profile header */}
+          <View style={styles.profileHeader}>
+            <View style={styles.profileHeaderLeft}>
+              <TouchableOpacity style={styles.backBtn} onPress={() => router.back()} hitSlop={8}>
+                <ChevronLeft size={22} color={cp.onSurfaceVariant} />
+              </TouchableOpacity>
+              <View style={styles.profileAvatar}>
+                <User size={26} color={cp.primaryContainer} />
+              </View>
+              <View style={styles.profileMeta}>
+                <Text style={styles.profileName}>{displayPatientName}</Text>
+                <Text style={styles.profileSub}>
+                  {patient.age} yrs · {formatGender(patient.gender)}
+                </Text>
+                {(patient.allergies.length > 0 || patient.chronicDiseases.length > 0) && isWide && (
+                  <View style={styles.flagsRow}>
+                    {patient.allergies.length > 0 && (
+                      <View style={[styles.flagChip, styles.flagChipDanger]}>
+                        <Text style={styles.flagTextDanger}>Allergies ({patient.allergies.length})</Text>
+                      </View>
+                    )}
+                    {patient.chronicDiseases.length > 0 && (
+                      <View style={[styles.flagChip, styles.flagChipInfo]}>
+                        <Text style={styles.flagTextInfo}>Chronic ({patient.chronicDiseases.length})</Text>
+                      </View>
+                    )}
                   </View>
                 )}
               </View>
-              <View style={styles.sectionSpacer} />
-              <TouchableOpacity style={styles.writePrescriptionBtn} onPress={() => setActiveModal('prescription')}>
-                <Pill size={18} color="#fff" />
+            </View>
+            <View style={styles.profileHeaderRight}>
+              <View style={styles.contactBlock}>
+                <Text style={styles.contactLabel}>Primary Contact</Text>
+                <Text style={styles.contactValue}>{patient.phone}</Text>
+              </View>
+              <TouchableOpacity style={styles.profileMoreBtn} onPress={() => setActiveModal('history')}>
+                <MoreVertical size={20} color={cp.primaryContainer} />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* 3-column grid */}
+          <View style={[styles.dashboard, !isWide && styles.dashboardStacked]}>
+            {/* LEFT — Care & Prescriptions */}
+            <View style={[styles.tonalCard, styles.colLeft, styles.colFill, !isWide && styles.colFull]}>
+              <View style={styles.cardTitleRow}>
+                <Text style={styles.cardTitle}>Care & Prescriptions</Text>
+                <Pill size={16} color={cp.onSurfaceVariant} />
+              </View>
+
+              <TouchableOpacity style={styles.writePrescriptionBtn} onPress={() => openPrescriptionModal()}>
+                <PenSquare size={16} color={cp.onPrimary} />
                 <Text style={styles.writePrescriptionBtnText}>Write Prescription</Text>
               </TouchableOpacity>
-              <View style={styles.sectionSpacer} />
-              <View style={styles.cardSimpleCompact}>
-                <Text style={styles.cardSimpleTitle}>Medications ({patient.currentMedications.length})</Text>
-                {patient.currentMedications.slice(0, 2).map((med, i) => (
-                  <View key={i} style={styles.medRow}>
-                    <Pill size={14} color="#3b82f6" />
-                    <Text style={styles.medName} numberOfLines={1}>{med}</Text>
-                    <ChevronRight size={14} color="#cbd5e1" />
-                  </View>
-                ))}
-                <View style={styles.medFooter}>
+
+              <View style={styles.medSection}>
+                <View style={styles.sectionLabelRow}>
+                  <Text style={styles.sectionLabel}>
+                    Current Medications ({patient.currentMedications.length})
+                  </Text>
                   <TouchableOpacity onPress={() => setActiveModal('meds')}>
-                    <Text style={styles.linkTextSmall}>View all</Text>
+                    <Text style={styles.linkBold}>View all</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity style={styles.refillBtn}>
-                    <RotateCcw size={12} color="#fff" />
-                    <Text style={styles.refillBtnText}>Refill</Text>
+                </View>
+
+                {primaryMedParsed ? (
+                  <TouchableOpacity style={styles.medHighlightCard} onPress={() => setActiveModal('meds')}>
+                    <View style={styles.medHighlightLeft}>
+                      <Pill size={16} color={cp.primaryContainer} />
+                      <View style={styles.medHighlightText}>
+                        <Text style={styles.medHighlightName} numberOfLines={1}>
+                          {primaryMedParsed.name}
+                        </Text>
+                        <Text style={styles.medHighlightDose} numberOfLines={1}>
+                          {primaryMedParsed.dose || 'As directed'}
+                        </Text>
+                      </View>
+                    </View>
+                    <ChevronRight size={14} color={cp.outlineVariant} />
+                  </TouchableOpacity>
+                ) : (
+                  <Text style={styles.emptyInline}>No medications on file.</Text>
+                )}
+
+                {patient.currentMedications.length > 1 && (
+                  <TouchableOpacity style={styles.refillLink} onPress={openRefillPrescription}>
+                    <RotateCcw size={11} color={cp.primaryContainer} />
+                    <Text style={styles.linkBold}>Refill all</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              <View style={styles.rxHistorySection}>
+                <View style={styles.rxHistoryTitleRow}>
+                  <History size={13} color={cp.onSurfaceVariant} />
+                  <Text style={styles.sectionLabel}>Prescription Reports</Text>
+                </View>
+                <ScrollView style={styles.colScroll} showsVerticalScrollIndicator={false} nestedScrollEnabled>
+                  {prescriptionHistory.length > 0 ? (
+                    <>
+                      {prescriptionHistory.slice(0, 2).map((rx) => (
+                        <View key={rx.id} style={styles.rxHistoryItem}>
+                          <Text style={styles.rxHistoryDate} numberOfLines={1}>
+                            {rx.createdAt ? new Date(rx.createdAt).toLocaleString() : 'Saved'}
+                          </Text>
+                          <Text style={styles.rxHistoryBody} numberOfLines={1}>
+                            {rx.bodyText.split('\n')[0]}
+                          </Text>
+                        </View>
+                      ))}
+                      <TouchableOpacity onPress={() => setActiveModal('prescriptionHistory')}>
+                        <Text style={styles.rxHistoryLink}>View all saved prescriptions</Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <Text style={styles.emptyInline}>No saved prescription reports yet.</Text>
+                  )}
+                </ScrollView>
+              </View>
+            </View>
+
+            {/* CENTER — Visit + Consultation */}
+            <View style={[styles.colCenter, styles.colFill, !isWide && styles.colFull]}>
+              <View style={styles.visitCard}>
+                <View style={styles.visitCardHeader}>
+                  <View style={styles.visitHeaderText}>
+                    <Text style={styles.visitEyebrow}>Latest Visit</Text>
+                    <Text style={styles.visitHeadline} numberOfLines={2}>
+                      {latestVisit
+                        ? latestVisit.chiefComplaint
+                        : 'Scheduled appointment — '}
+                      {!latestVisit && (
+                        <Text style={styles.visitHeadlineAccent}>pending consultation</Text>
+                      )}
+                    </Text>
+                  </View>
+                  <View style={styles.datePill}>
+                    <Text style={styles.datePillText}>
+                      {latestVisit
+                        ? new Date(latestVisit.date).toLocaleDateString()
+                        : patient.lastVisit
+                          ? new Date(patient.lastVisit).toLocaleDateString()
+                          : 'N/A'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.visitBody}>
+                  <View style={styles.visitIconRow}>
+                    <View style={styles.visitIconCircle}>
+                      <CalendarCheck size={20} color={cp.primaryContainer} />
+                    </View>
+                    <View style={styles.visitIconContent}>
+                      {latestVisit ? (
+                        <>
+                          <Text style={styles.visitDx} numberOfLines={1}>
+                            Dx: {latestVisit.diagnosis === 'Pending' ? 'Pending evaluation' : (latestVisit.diagnosis || 'Pending evaluation')}
+                          </Text>
+                          <Text style={styles.visitNotes} numberOfLines={3}>
+                            {formatVisitNotes(latestVisit.notes)}
+                          </Text>
+                        </>
+                      ) : (
+                        <Text style={styles.visitNotes} numberOfLines={2}>
+                          No visit recorded yet. Start a consultation to document this encounter.
+                        </Text>
+                      )}
+                    </View>
+                  </View>
+                </View>
+
+                <View style={styles.visitActions}>
+                  <TouchableOpacity style={styles.startConsultBtn} onPress={openConsultationModal}>
+                    <Play size={14} color={cp.onPrimary} />
+                    <Text style={styles.startConsultBtnText}>Start Consultation</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.historyBtn} onPress={() => setActiveModal('visits')}>
+                    <Text style={styles.historyBtnText}>History</Text>
                   </TouchableOpacity>
                 </View>
               </View>
-              <View style={styles.sectionSpacer} />
-              <View style={styles.cardSimpleCompact}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                  <FileText size={16} color="#2563eb" />
-                  <Text style={styles.cardSimpleTitle}>Prescription Reports</Text>
+
+              <View style={[styles.tonalCard, styles.consultCard]}>
+                <View style={styles.cardTitleRow}>
+                  <Text style={styles.cardTitle}>Consultation Reports</Text>
+                  <TouchableOpacity onPress={() => setActiveModal('consultationHistory')}>
+                    <Text style={styles.linkBold}>View all</Text>
+                  </TouchableOpacity>
                 </View>
-                {prescriptionHistory.length > 0 ? (
-                  <>
-                    {prescriptionHistory.slice(0, 3).map((rx) => (
-                      <View key={rx.id} style={styles.rxRow}>
-                        <Text style={styles.rxDate} numberOfLines={1}>
-                          {rx.createdAt ? new Date(rx.createdAt).toLocaleString() : 'Saved'}
+                {displayConsultations.length > 0 ? (
+                  <View style={styles.consultPreviewList}>
+                    {displayConsultations.slice(0, 2).map((consult) => (
+                      <View key={consult.id} style={styles.consultPreview}>
+                        <Text style={styles.rxHistoryDate} numberOfLines={1}>
+                          {consult.createdAt
+                            ? new Date(consult.createdAt).toLocaleString()
+                            : 'Saved'}
                         </Text>
-                        <Text style={styles.rxPreview} numberOfLines={2}>
-                          {rx.bodyText}
+                        <Text style={styles.consultPreviewTitle} numberOfLines={1}>
+                          {consult.report?.chief_complaint || 'Consultation report'}
+                        </Text>
+                        <Text style={styles.consultPreviewText} numberOfLines={2}>
+                          {consult.report?.impression ||
+                            consult.transcript ||
+                            'No summary'}
                         </Text>
                       </View>
                     ))}
-                    <TouchableOpacity onPress={() => setActiveModal('prescriptionHistory')}>
-                      <Text style={styles.linkTextSmall}>View all saved prescriptions</Text>
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <Text style={styles.emptyText}>No saved prescription reports yet.</Text>
-                )}
-              </View>
-            </ScrollView>
-          </View>
-
-          {/* CENTER PANE - ACTIVE TREATMENT */}
-          <View style={styles.paneCenter}>
-
-            {/* TOP: TREATMENT PROGRESS CARD */}
-            <View style={styles.treatmentCard}>
-              <View style={styles.paneHeaderNoBorder}>
-                <Text style={styles.paneTitle}>Treatment Progress</Text>
-              </View>
-              <View style={styles.treatmentContent}>
-                <View style={styles.treatmentList}>
-                  {treatmentSessions.slice(0, 4).map((session, idx) => (
-                    <View key={idx} style={styles.sessionRow}>
-                      {session.status === 'completed' ? (
-                        <Check size={16} color="#10b981" />
-                      ) : session.status === 'next' ? (
-                        <Circle size={16} color="#3b82f6" strokeWidth={3} />
-                      ) : (
-                        <Circle size={16} color="#e2e8f0" />
-                      )}
-                      <Text style={[
-                        styles.sessionText,
-                        session.status === 'completed' && styles.textCompleted,
-                        session.status === 'next' && styles.textNext
-                      ]}>
-                        {session.name}
-                      </Text>
-                      {session.status === 'next' && (
-                        <View style={styles.nextBadge}>
-                          <Text style={styles.nextBadgeText}>{session.date}</Text>
-                        </View>
-                      )}
-                    </View>
-                  ))}
-                </View>
-                {/* Visual Progress Circle Hack */}
-                <View style={styles.progressCircleContainer}>
-                  <View style={styles.progressCircle}>
-                    <Text style={styles.progressPercent}>40%</Text>
-                    <Text style={styles.progressLabel}>Complete</Text>
-                  </View>
-                </View>
-              </View>
-            </View>
-
-            {/* BOTTOM: ACTIVE VISIT */}
-            <View style={styles.activeVisitCard}>
-              <View style={styles.paneHeaderNoBorder}>
-                <Text style={styles.paneTitle}>Latest Visit</Text>
-                <View style={styles.dateTag}>
-                  <Text style={styles.dateTagText}>{latestVisit ? new Date(latestVisit.date).toLocaleDateString() : 'N/A'}</Text>
-                </View>
-              </View>
-
-              {latestVisit ? (
-                <View style={styles.visitContentScroll}>
-                  <Text style={styles.visitMain}>{latestVisit.chiefComplaint}</Text>
-                  <Text style={styles.visitSub}>Dx: {latestVisit.diagnosis}</Text>
-                  <Text style={styles.visitBody} numberOfLines={2}>{latestVisit.notes}</Text>
-                </View>
-              ) : (
-                <View style={styles.emptyState}>
-                  <Text style={styles.emptyText}>No active visit.</Text>
-                </View>
-              )}
-
-              <View style={styles.actionRow}>
-                <TouchableOpacity style={styles.primaryBtn} onPress={openConsultationModal}>
-                  <Plus size={16} color="#fff" />
-                  <Text style={styles.primaryBtnText}>Start Consultation</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.secondaryBtn} onPress={() => setActiveModal('visits')}>
-                  <Text style={styles.secondaryBtnText}>History</Text>
-                </TouchableOpacity>
-              </View>
-
-              <View style={styles.consultSummaryCard}>
-                <View style={styles.consultSummaryHeader}>
-                  <Text style={styles.consultSummaryTitle}>Consultation Reports</Text>
-                  <TouchableOpacity onPress={() => setActiveModal('consultationHistory')}>
-                    <Text style={styles.linkTextSmall}>View all</Text>
-                  </TouchableOpacity>
-                </View>
-                {consultationHistory.length > 0 ? (
-                  <View style={styles.consultSummaryBody}>
-                    <Text style={styles.consultSummaryDate}>
-                      {consultationHistory[0].createdAt
-                        ? new Date(consultationHistory[0].createdAt).toLocaleString()
-                        : 'Saved'}
-                    </Text>
-                    <Text style={styles.consultSummaryText} numberOfLines={2}>
-                      {consultationHistory[0].report?.chief_complaint || consultationHistory[0].transcript || 'No summary'}
-                    </Text>
                   </View>
                 ) : (
-                  <Text style={styles.emptyText}>No consultation report saved yet.</Text>
+                  <View style={styles.emptyDashed}>
+                    <FileText size={24} color={cp.outlineVariant} />
+                    <Text style={styles.emptyDashedText}>No consultation reports yet.</Text>
+                  </View>
                 )}
               </View>
             </View>
-          </View>
 
-          {/* RIGHT — Clinical AI + Lab Results (replaces separate AI Assistant page) */}
-          <View style={styles.paneRight}>
-            <View style={[styles.paneHeader, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
-              <Text style={styles.paneTitle}>Clinical AI & Labs</Text>
+            {/* RIGHT — Clinical AI & Labs */}
+            <View style={[styles.tonalCard, styles.colRight, styles.colFill, !isWide && styles.colFull]}>
+              <View style={styles.cardTitleRow}>
+                <Text style={styles.cardTitle}>Clinical AI & Labs</Text>
+                <View style={styles.sparkleBadge}>
+                  <Sparkles size={12} color={cp.onPrimary} />
+                </View>
+              </View>
+
               <TouchableOpacity
-                style={styles.uploadReportBtn}
+                style={styles.analyzeBtn}
                 onPress={() => {
                   setUploadImageUri(null);
                   setActiveModal('uploadReport');
                 }}
               >
-                <Upload size={14} color="#fff" />
-                <Text style={styles.uploadReportBtnText}>Analyze report</Text>
+                <TrendingUp size={14} color={cp.onPrimary} />
+                <Text style={styles.analyzeBtnText}>Analyze report</Text>
               </TouchableOpacity>
-            </View>
-            <View style={styles.paneBody}>
+
               {(lastPipelineResult || latestPipelineReport) && (
                 <TouchableOpacity
                   style={styles.pipelineSummaryCard}
                   onPress={() => latestPipelineReport && openOcrReport(latestPipelineReport)}
                 >
-                  <Text style={styles.pipelineSummaryTitle}>Latest clinical AI run</Text>
-                  <Text style={styles.pipelineSummarySteps}>
-                    OCR → MedGemma JSON → Models → SHAP → Forecast
-                  </Text>
+                  <Text style={styles.pipelineSummaryTitle} numberOfLines={1}>Latest clinical AI run</Text>
                   {latestPred ? (
-                    <Text style={styles.pipelineSummaryRisk}>
+                    <Text style={styles.pipelineSummaryRisk} numberOfLines={1}>
                       Prediabetes: {latestPred.risk_category} ({latestPred.risk_probability})
                     </Text>
                   ) : (
-                    <Text style={styles.pipelineSummaryRisk}>Tap to view structured features & risks</Text>
+                    <Text style={styles.pipelineSummaryRisk} numberOfLines={1}>Tap to view analysis</Text>
                   )}
                 </TouchableOpacity>
               )}
-              {latestVisit && (
-                <>
-                  <View style={styles.vitalsCompact}>
-                    <View style={styles.vitalRow}>
-                      <View style={styles.vitalCell}>
-                        <Text style={styles.vitalLabelShort}>BP</Text>
-                        <Text style={styles.vitalValueShort}>{latestVisit.vitalSigns.bloodPressure}</Text>
-                      </View>
-                      <View style={styles.vitalCell}>
-                        <Text style={styles.vitalLabelShort}>HR</Text>
-                        <Text style={[styles.vitalValueShort, { color: '#be185d' }]}>{latestVisit.vitalSigns.heartRate}</Text>
-                      </View>
-                    </View>
-                    <View style={styles.vitalRow}>
-                      <View style={styles.vitalCell}>
-                        <Text style={styles.vitalLabelShort}>Temp</Text>
-                        <Text style={[styles.vitalValueShort, { color: '#b45309' }]}>{latestVisit.vitalSigns.temperature}°</Text>
-                      </View>
-                      <View style={styles.vitalCell}>
-                        <Text style={styles.vitalLabelShort}>SpO2</Text>
-                        <Text style={[styles.vitalValueShort, { color: '#0e7490' }]}>{latestVisit.vitalSigns.oxygenSaturation}%</Text>
-                      </View>
-                    </View>
-                  </View>
-                  <View style={styles.divider} />
-                </>
-              )}
-              <View style={[styles.section, styles.sectionFill]}>
-                <Text style={styles.label}>Recent Reports</Text>
-                <View style={styles.reportList}>
-                  {medicalReports.slice(0, 5).map((report) => {
-                    const status = ocrReportStatus(report);
-                    const riskLine = ocrReportRiskSnippet(report);
-                    const pred = report.prediabetes_risk as { risk_category?: string; risk_probability?: number } | undefined;
-                    return (
+
+              <View style={styles.vitalsGrid}>
+                <View style={styles.vitalCard}>
+                  <Text style={styles.vitalLabel}>BP</Text>
+                  <Text style={styles.vitalValue}>
+                    {displayVitals.bloodPressure}
+                  </Text>
+                </View>
+                <View style={[styles.vitalCard, displayVitals.heartRateAlert && styles.vitalCardAlert]}>
+                  <Text style={[styles.vitalLabel, displayVitals.heartRateAlert && styles.vitalLabelAlert]}>HR</Text>
+                  <Text style={[styles.vitalValue, displayVitals.heartRateAlert && styles.vitalValueAlert]}>
+                    {displayVitals.heartRate}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.reportsSection}>
+                <View style={styles.sectionLabelRow}>
+                  <Text style={styles.sectionLabel}>Recent Reports</Text>
+                  <Filter size={13} color={cp.onSurfaceVariant} />
+                </View>
+                <ScrollView style={styles.colScroll} showsVerticalScrollIndicator={false} nestedScrollEnabled>
+                  <View style={styles.reportList}>
+                    {displayMedicalReports.slice(0, 2).map((report) => (
                       <TouchableOpacity
                         key={`ocr-${report.id}`}
-                        style={styles.ocrReportListCard}
+                        style={styles.reportListItem}
                         onPress={() => openOcrReport(report)}
                         activeOpacity={0.75}
                       >
-                        <View style={styles.ocrReportListTop}>
-                          <View style={styles.ocrReportListIcon}>
-                            <FileText size={14} color="#2563eb" />
-                          </View>
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <Text style={styles.reportName} numberOfLines={1}>{ocrReportTitle(report)}</Text>
-                            <Text style={styles.reportDate}>
-                              {new Date(ocrReportDate(report)).toLocaleDateString()} · {report.test_lines?.length ?? 0} tests
-                            </Text>
-                          </View>
-                          <View style={[styles.statusBadgeSmall, { backgroundColor: getStatusColor(status) }]}>
-                            <Text style={styles.statusTextSmall}>{status}</Text>
-                          </View>
+                        <View style={styles.reportListIcon}>
+                          <FlaskConical size={14} color={cp.primaryContainer} />
                         </View>
-                        {riskLine ? (
-                          <Text style={[styles.ocrRiskSnippet, { color: riskLevelColor(pred?.risk_category, pred?.risk_probability) }]}>
-                            {riskLine}
+                        <View style={styles.reportListText}>
+                          <Text style={styles.reportListName} numberOfLines={1}>
+                            {ocrReportTitle(report)}
                           </Text>
-                        ) : null}
-                        {ocrReportComplicationsSnippet(report) ? (
-                          <Text style={[styles.ocrCompSnippet, { color: '#7c3aed' }]}>
-                            {ocrReportComplicationsSnippet(report)}
+                          <Text style={styles.reportListDate} numberOfLines={1}>
+                            {new Date(ocrReportDate(report)).toLocaleDateString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                            })}
                           </Text>
-                        ) : null}
+                        </View>
                       </TouchableOpacity>
-                    );
-                  })}
-                  {patientReports.slice(0, 5).map((report) => {
-                    const isExpanded = expandedReportId === report.id;
-                    const reportMetrics = reportTitleToMetrics[report.title] || [];
-                    const primaryMetric = reportMetrics[0];
-
-                    return (
-                      <View key={report.id} style={isExpanded ? styles.reportRowExpanded : styles.reportRowCompactWrapper}>
-                        <TouchableOpacity
-                          style={styles.reportRowCompact}
-                          onPress={() => {
-                            if (primaryMetric) {
-                              setExpandedReportId(isExpanded ? null : report.id);
-                            } else {
-                              setActiveModal('reports');
-                            }
-                          }}
-                        >
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                              {report.type === 'lab' && <TrendingUp size={12} color="#3b82f6" />}
-                              <Text style={styles.reportName} numberOfLines={1}>{report.title}</Text>
-                            </View>
-                            <Text style={styles.reportDate}>{new Date(report.date).toLocaleDateString()}</Text>
-                          </View>
-                          <View style={[styles.statusBadgeSmall, { backgroundColor: getStatusColor(report.status) }]}>
-                            <Text style={styles.statusTextSmall}>{report.status}</Text>
-                          </View>
-                        </TouchableOpacity>
-
-                        {isExpanded && report.type === 'lab' && primaryMetric && (
-                          <View style={styles.inlineTrendContainer}>
-                            {(() => {
-                              const mData = labValueHistory
-                                .filter(p => p.patientId === id && p.metric === primaryMetric)
-                                .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-                              return (
-                                <LabTrendChart
-                                  key={primaryMetric}
-                                  data={mData}
-                                  metric={primaryMetric}
-                                  unit={mData[0]?.unit || ''}
-                                />
-                              );
-                            })()}
-                          </View>
-                        )}
-                      </View>
-                    );
-                  })}
-                  <TouchableOpacity style={styles.moreBtn} onPress={() => setActiveModal('reports')}>
-                    <Text style={styles.moreBtnText}>View all reports</Text>
-                  </TouchableOpacity>
-                </View>
+                    ))}
+                    {patientReports.slice(0, 1).map((report) => (
+                      <TouchableOpacity
+                        key={report.id}
+                        style={styles.reportListItem}
+                        onPress={() => {
+                          if (report.type === 'lab') {
+                            setSelectedLabReport(report);
+                            setActiveModal('labTrend');
+                          } else {
+                            setActiveModal('reports');
+                          }
+                        }}
+                      >
+                        <View style={styles.reportListIcon}>
+                          <FileText size={14} color={cp.primaryContainer} />
+                        </View>
+                        <View style={styles.reportListText}>
+                          <Text style={styles.reportListName} numberOfLines={1}>{report.title}</Text>
+                          <Text style={styles.reportListDate} numberOfLines={1}>
+                            {new Date(report.date).toLocaleDateString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                            })}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    ))}
+                    {displayMedicalReports.length === 0 && patientReports.length === 0 && (
+                      <Text style={styles.emptyInline}>No reports yet.</Text>
+                    )}
+                  </View>
+                </ScrollView>
+                <TouchableOpacity style={styles.viewAllReportsBtn} onPress={() => setActiveModal('reports')}>
+                  <Text style={styles.linkBold}>View all reports</Text>
+                </TouchableOpacity>
               </View>
             </View>
           </View>
-        </View>
+    </>
+  );
+
+  return (
+    <View style={styles.container}>
+      <Stack.Screen options={{ headerShown: false }} />
+      <SafeAreaView style={styles.safeArea} edges={underDoctorTabs ? ['bottom'] : ['top', 'bottom']}>
+        {isWide ? (
+          <View style={[styles.pageScroll, styles.pageContent, styles.pageContentWide]}>{pageBody}</View>
+        ) : (
+          <ScrollView
+            style={styles.pageScroll}
+            contentContainerStyle={styles.pageContent}
+            showsVerticalScrollIndicator={false}
+          >
+            {pageBody}
+          </ScrollView>
+        )}
 
         {/* MODALS (Kept same as before) */}
         <DetailModal title="Medications" visible={activeModal === 'meds'} onClose={() => setActiveModal(null)}>
-          {patient.currentMedications.map((med, i) => (
-            <View key={i} style={styles.modalListItem}>
-              <Pill size={20} color="#64748b" />
-              <Text style={styles.modalListText}>{med}</Text>
-            </View>
-          ))}
+          {patient.currentMedications.length === 0 ? (
+            <Text style={styles.emptyText}>No current medications on file. Use Write Prescription to add medications.</Text>
+          ) : (
+            patient.currentMedications.map((med, i) => (
+              <View key={i} style={styles.modalListItem}>
+                <Pill size={20} color="#64748b" />
+                <Text style={styles.modalListText}>{med}</Text>
+              </View>
+            ))
+          )}
         </DetailModal>
 
         <DetailModal title="Visit History" visible={activeModal === 'visits'} onClose={() => setActiveModal(null)}>
@@ -1300,41 +1173,34 @@ export default function PatientCockpitScreen() {
               </View>
               <Text style={styles.modalDate}>{new Date(report.date).toLocaleDateString()} - {report.type.toUpperCase()}</Text>
               <Text style={styles.modalNote}>{report.results}</Text>
-              {report.type === 'lab' && <Text style={styles.labTrendHint}>Tap to see line chart</Text>}
+              {report.type === 'lab' && <Text style={styles.labTrendHint}>Tap to view details</Text>}
             </TouchableOpacity>
           ))}
         </DetailModal>
 
         <DetailModal
-          title={selectedLabReport ? `${selectedLabReport.title} – Trend` : 'Lab Trend'}
+          title={selectedLabReport ? `${selectedLabReport.title} – Details` : 'Lab Report'}
           visible={activeModal === 'labTrend'}
           onClose={() => { setActiveModal(null); setSelectedLabReport(null); }}
         >
-          {selectedLabReport && (() => {
-            const metrics = reportTitleToMetrics[selectedLabReport.title] ?? [];
-            const series = metrics.map((metric) => {
-              const pts = labValueHistory
-                .filter((p) => p.patientId === id && p.metric === metric)
-                .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-              const unit = pts[0]?.unit ?? '';
-              return { metric, unit, data: pts.map((p) => ({ date: p.date, value: p.value })) };
-            }).filter((s) => s.data.length >= 2);
-            return (
-              <>
-                <View style={styles.modalCardHeader}>
-                  <Text style={styles.modalDate}>{new Date(selectedLabReport.date).toLocaleDateString()}</Text>
-                  <View style={[styles.statusTag, { backgroundColor: getStatusColor(selectedLabReport.status) }]}>
-                    <Text style={styles.statusTagText}>{selectedLabReport.status}</Text>
-                  </View>
+          {selectedLabReport && (
+            <>
+              <View style={styles.modalCardHeader}>
+                <Text style={styles.modalDate}>{new Date(selectedLabReport.date).toLocaleDateString()}</Text>
+                <View style={[styles.statusTag, { backgroundColor: getStatusColor(selectedLabReport.status) }]}>
+                  <Text style={styles.statusTagText}>{selectedLabReport.status}</Text>
                 </View>
-                {selectedLabReport.results ? <Text style={styles.modalNote}>{selectedLabReport.results}</Text> : null}
-                <Text style={styles.label}>Line Chart</Text>
-                {series.length > 0 ? series.map((s) => (
-                  <LabTrendChart key={s.metric} data={s.data} unit={s.unit} metric={s.metric} />
-                )) : <Text style={styles.modalNote}>No trend data for this report. We need at least 2 values over time.</Text>}
-              </>
-            );
-          })()}
+              </View>
+              {selectedLabReport.results ? (
+                <Text style={styles.modalNote}>{selectedLabReport.results}</Text>
+              ) : (
+                <Text style={styles.modalNote}>No result text recorded for this report.</Text>
+              )}
+              <Text style={styles.modalNote}>
+                Trend charts appear when multiple lab reports with the same tests are uploaded over time.
+              </Text>
+            </>
+          )}
         </DetailModal>
 
         <DetailModal
@@ -1486,10 +1352,10 @@ export default function PatientCockpitScreen() {
           visible={activeModal === 'consultationHistory'}
           onClose={() => setActiveModal(null)}
         >
-          {consultationHistory.length === 0 ? (
+          {displayConsultations.length === 0 ? (
             <Text style={styles.emptyText}>No consultation report saved yet.</Text>
           ) : (
-            consultationHistory.map((c) => (
+            displayConsultations.map((c) => (
               <View key={c.id} style={styles.modalCard}>
                 <View style={styles.modalCardHeader}>
                   <Text style={styles.modalDate}>
@@ -1508,113 +1374,20 @@ export default function PatientCockpitScreen() {
           )}
         </DetailModal>
 
-        <DetailModal
-          title="Write Prescription"
+        <PrescriptionModal
+          key={prescriptionSessionKey}
           visible={activeModal === 'prescription'}
-          onClose={() => { setPendingDosageFor(null); setDosageInput(''); setActiveModal(null); }}
-        >
-          <Text style={styles.label}>Current Medications</Text>
-          <View style={styles.medChipsRow}>
-            {currentMedsList.map((med, i) => (
-              <TouchableOpacity
-                key={`${med}-${i}`}
-                style={styles.medChip}
-                onPress={() => appendToPrescription(med)}
-                {...(Platform.OS === 'web'
-                  ? {
-                    draggable: true,
-                    onDragStart: (e: unknown) => {
-                      const ev = e as { dataTransfer?: { setData: (a: string, b: string) => void; effectAllowed: string } };
-                      ev.dataTransfer?.setData?.('text/plain', med);
-                      if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copy';
-                    },
-                  }
-                  : {})}
-              >
-                <Pill size={14} color="#3b82f6" />
-                <Text style={styles.medChipText}>{med}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          <View
-            style={styles.prescriptionDropZone}
-            {...(Platform.OS === 'web'
-              ? {
-                onDragOver: (e: unknown) => {
-                  (e as { preventDefault: () => void }).preventDefault();
-                  const ev = e as { dataTransfer?: { dropEffect: string } };
-                  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
-                },
-                onDrop: (e: unknown) => {
-                  (e as { preventDefault: () => void }).preventDefault();
-                  const t = (e as { dataTransfer?: { getData: (t: string) => string } }).dataTransfer?.getData?.('text/plain');
-                  if (t) appendToPrescription(t);
-                },
-              }
-              : {})}
-          >
-            <TextInput
-              nativeID="prescription-input"
-              id="prescription-input"
-              style={styles.prescriptionInput}
-              placeholder="Type 2+ letters for drug suggestions, or drag from above…"
-              placeholderTextColor="#94a3b8"
-              multiline
-              value={prescriptionText}
-              onChangeText={handlePrescriptionChange}
-            />
-            {showSuggestions && suggestions.length > 0 && (
-              <View style={styles.suggestionsBox}>
-                <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={styles.suggestionsScroll}>
-                  {suggestions.map((name) => (
-                    <TouchableOpacity
-                      key={name}
-                      style={styles.suggestionItem}
-                      onPress={() => selectSuggestion(name)}
-                    >
-                      <Pill size={14} color="#3b82f6" />
-                      <Text style={styles.suggestionText}>{name}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              </View>
-            )}
-          </View>
-
-          {pendingDosageFor != null && (
-            <View style={styles.dosageBar}>
-              <Text style={styles.dosageLabel}>Dosage for {pendingDosageFor} (e.g. 500mg, 10mg twice daily)</Text>
-              <View style={styles.dosageRow}>
-                <TextInput
-                  nativeID="dosage-input"
-                  id="dosage-input"
-                  ref={dosageInputRef}
-                  style={styles.dosageInput}
-                  placeholder="Dosage (optional)"
-                  placeholderTextColor="#94a3b8"
-                  value={dosageInput}
-                  onChangeText={setDosageInput}
-                  onSubmitEditing={confirmDosageAdd}
-                />
-                <TouchableOpacity style={styles.dosageAddBtn} onPress={confirmDosageAdd}>
-                  <Text style={styles.dosageAddBtnText}>Add</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.dosageSkipBtn} onPress={skipDosage}>
-                  <Text style={styles.dosageSkipBtnText}>Skip</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-
-          <TouchableOpacity style={styles.printBtn} onPress={handlePrint}>
-            <FileText size={18} color="#fff" />
-            <Text style={styles.printBtnText}>Print Prescription</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.savePrescriptionBtn} onPress={savePrescription} disabled={isSavingPrescription}>
-            <Save size={18} color="#fff" />
-            <Text style={styles.printBtnText}>{isSavingPrescription ? 'Saving…' : 'Save to Patient Record'}</Text>
-          </TouchableOpacity>
-        </DetailModal>
+          onClose={closePrescriptionModal}
+          patient={patient}
+          userName={userName}
+          userId={userId}
+          initialText={prescriptionPrefill}
+          onSaved={(saved, updatedMedications) => {
+            setPrescriptionHistory((prev) => [saved, ...prev]);
+            setPatient((prev) => (prev ? { ...prev, currentMedications: updatedMedications } : prev));
+            setPrescriptionPrefill('');
+          }}
+        />
 
         <DetailModal
           title="Prescription Reports"
@@ -1638,7 +1411,6 @@ export default function PatientCockpitScreen() {
             ))
           )}
         </DetailModal>
-
       </SafeAreaView>
     </View>
   );
@@ -1647,101 +1419,399 @@ export default function PatientCockpitScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#eff6ff',
+    backgroundColor: cp.background,
     overflow: 'hidden',
   },
   safeArea: {
     flex: 1,
     minHeight: 0,
   },
+  pageScroll: { flex: 1, minHeight: 0 },
+  pageContent: {
+    paddingHorizontal: 20,
+    paddingTop: 0,
+    paddingBottom: 14,
+    gap: 14,
+  },
+  pageContentWide: {
+    flex: 1,
+    minHeight: 0,
+    justifyContent: 'flex-start',
+  },
+  colScroll: { flex: 1, minHeight: 0 },
+  colFill: { flex: 1, minHeight: 0 },
   errorText: {
     textAlign: 'center',
     marginTop: 20,
-    color: '#64748b',
+    color: cp.onSurfaceVariant,
   },
-  // HEADER
-  header: {
+
+  // Profile header
+  profileHeader: {
+    backgroundColor: cp.surfaceContainerLowest,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: cp.cardBorder,
+    paddingHorizontal: 18,
+    paddingVertical: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: '#ffffff',
+    gap: 12,
+    flexShrink: 0,
+  },
+  profileHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+    minWidth: 0,
+  },
+  profileHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  backBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: cp.outlineVariant,
+    backgroundColor: cp.surfaceContainerLow,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: cp.surfaceContainer,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileMeta: { flex: 1, minWidth: 0 },
+  profileName: {
+    fontSize: 19,
+    fontWeight: '700',
+    color: cp.onSurface,
+    letterSpacing: -0.3,
+    marginBottom: 4,
+  },
+  profileSub: { fontSize: 13, color: cp.onSurfaceVariant, letterSpacing: 0.1 },
+  contactBlock: { alignItems: 'flex-end' },
+  contactLabel: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: cp.onSurfaceVariant,
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+    marginBottom: 2,
+  },
+  contactValue: { fontSize: 14, fontWeight: '700', color: cp.onSurface },
+  profileMoreBtn: {
+    padding: 8,
+    borderWidth: 1,
+    borderColor: cp.outlineVariant,
+    borderRadius: 10,
+  },
+
+  // Grid
+  dashboard: {
+    flex: 1,
+    flexDirection: 'row',
+    gap: 12,
+    minHeight: 0,
+    alignItems: 'stretch',
+  },
+  dashboardStacked: { flexDirection: 'column', flex: 0 },
+  colLeft: { flex: 3, minWidth: 0 },
+  colCenter: { flex: 6, minWidth: 0, gap: 14 },
+  colRight: { flex: 3, minWidth: 0 },
+  colFull: { flex: undefined, width: '100%' as const, minHeight: 200 },
+
+  tonalCard: {
+    backgroundColor: cp.surfaceContainerLowest,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: cp.cardBorder,
+    padding: 16,
+    gap: 12,
+    minHeight: 0,
+  },
+  cardTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexShrink: 0,
+    marginBottom: 2,
+  },
+  cardTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: cp.onSurface,
+  },
+  sectionLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  sectionLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: cp.onSurfaceVariant,
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+  },
+  linkBold: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: cp.primaryContainer,
+  },
+  emptyInline: { fontSize: 13, color: cp.onSurfaceVariant },
+
+  writePrescriptionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: cp.primary,
+    paddingVertical: 10,
+    borderRadius: 10,
+    flexShrink: 0,
+  },
+  writePrescriptionBtnText: { fontSize: 13, fontWeight: '700', color: cp.onPrimary },
+
+  medSection: { gap: 6, flexShrink: 0 },
+  medHighlightCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: cp.primaryContainer,
+    backgroundColor: cp.surfaceContainerLow,
+  },
+  medHighlightLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  medHighlightText: { flex: 1, minWidth: 0 },
+  medHighlightName: { fontSize: 13, fontWeight: '700', color: cp.onSurface },
+  medHighlightDose: { fontSize: 10, color: cp.onSurfaceVariant, marginTop: 1 },
+  refillLink: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
+
+  rxHistorySection: {
+    flex: 1,
+    minHeight: 0,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: cp.outlineVariant,
+    gap: 6,
+  },
+  rxHistoryTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  rxHistoryItem: {
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: cp.background,
+    marginBottom: 4,
+  },
+  rxHistoryDate: { fontSize: 11, color: cp.onSurfaceVariant, marginBottom: 2 },
+  rxHistoryBody: { fontSize: 13, fontWeight: '600', color: cp.onSurface },
+  rxHistoryLink: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: cp.primaryContainer,
+    textAlign: 'center',
+    marginTop: 4,
+  },
+
+  visitCard: {
+    flexShrink: 0,
+    backgroundColor: cp.surfaceContainerLowest,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: cp.cardBorder,
+    borderLeftWidth: 4,
+    borderLeftColor: cp.primaryContainer,
+    overflow: 'hidden',
+  },
+  visitCardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 14,
     borderBottomWidth: 1,
-    borderBottomColor: '#e2e8f0',
-    height: 56,
+    borderBottomColor: cp.outlineVariant,
+    gap: 12,
+    flexShrink: 0,
   },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  avatarTiny: {
-    width: 28, height: 28, borderRadius: 14, backgroundColor: '#f1f5f9',
-    alignItems: 'center', justifyContent: 'center',
+  visitHeaderText: { flex: 1, minWidth: 0 },
+  visitEyebrow: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: cp.onSurfaceVariant,
+    textTransform: 'uppercase',
+    letterSpacing: 1.2,
+    marginBottom: 8,
   },
-  headerName: { fontSize: 16, fontWeight: '700', color: '#0f172a' },
-  headerBadge: { backgroundColor: '#f1f5f9', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
-  headerBadgeText: { fontSize: 11, color: '#64748b', fontWeight: '600' },
-  infoPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#f8fafc', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 },
-  infoPillText: { fontSize: 11, color: '#64748b', fontWeight: '500' },
+  visitHeadline: { fontSize: 15, fontWeight: '700', color: cp.onSurface, lineHeight: 22 },
+  visitHeadlineAccent: { color: cp.primaryContainer },
+  datePill: {
+    backgroundColor: cp.surfaceContainer,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  datePillText: { fontSize: 12, fontWeight: '700', color: cp.onSurfaceVariant },
+  visitBody: { paddingHorizontal: 18, paddingVertical: 16, flexShrink: 0 },
+  visitIconRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  visitIconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: cp.surfaceContainerLow,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  visitIconContent: { flex: 1, minWidth: 0 },
+  visitDx: { fontSize: 13, fontWeight: '600', color: cp.onSurface, marginBottom: 6 },
+  visitNotes: { fontSize: 13, color: cp.onSurfaceVariant, lineHeight: 21 },
+  visitActions: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    borderTopWidth: 1,
+    borderTopColor: cp.outlineVariant,
+    backgroundColor: cp.surfaceContainerLow,
+    flexShrink: 0,
+  },
+  startConsultBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: cp.primaryContainer,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  startConsultBtnText: { fontSize: 12, fontWeight: '700', color: cp.onPrimary },
+  historyBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: cp.outlineVariant,
+    backgroundColor: cp.surfaceContainerLowest,
+    justifyContent: 'center',
+  },
+  historyBtnText: { fontSize: 12, fontWeight: '700', color: cp.onSurfaceVariant },
+
+  consultCard: { flex: 1, minHeight: 0, padding: 14, gap: 12 },
+  consultPreviewList: { gap: 10 },
+  consultPreview: {
+    gap: 4,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: cp.surfaceContainerLow,
+    borderWidth: 1,
+    borderColor: cp.outlineVariant,
+  },
+  consultPreviewTitle: { fontSize: 12, fontWeight: '700', color: cp.onSurface },
+  consultPreviewText: { fontSize: 13, color: cp.onSurfaceVariant, lineHeight: 20 },
+  emptyDashed: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 18,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: cp.outlineVariant,
+    borderRadius: 12,
+    backgroundColor: cp.background,
+    gap: 6,
+  },
+  emptyDashedText: { fontSize: 11, color: cp.onSurfaceVariant },
+
+  sparkleBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#996100',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  analyzeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#006a61',
+    paddingVertical: 9,
+    borderRadius: 10,
+    flexShrink: 0,
+  },
+  analyzeBtnText: { fontSize: 12, fontWeight: '700', color: cp.onPrimary },
+
+  vitalsGrid: { flexDirection: 'row', gap: 8, flexShrink: 0 },
+  vitalCard: {
+    flex: 1,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: cp.outlineVariant,
+    backgroundColor: cp.surfaceContainerLow,
+  },
+  vitalCardAlert: {
+    backgroundColor: '#ffdad6',
+    borderColor: 'rgba(186, 26, 26, 0.2)',
+  },
+  vitalLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: cp.onSurfaceVariant,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  vitalLabelAlert: { color: '#93000a' },
+  vitalValue: { fontSize: 16, fontWeight: '700', color: cp.onSurface, marginTop: 2 },
+  vitalValueAlert: { color: cp.error },
+
+  reportsSection: { flex: 1, minHeight: 0, gap: 4, marginTop: 2 },
+  reportList: { gap: 2 },
+  reportListItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+    borderRadius: 8,
+  },
+  reportListIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    backgroundColor: cp.surfaceContainer,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reportListText: { flex: 1, minWidth: 0 },
+  reportListName: { fontSize: 13, fontWeight: '700', color: cp.onSurface },
+  reportListDate: { fontSize: 11, color: cp.onSurfaceVariant, marginTop: 2 },
+  viewAllReportsBtn: { alignItems: 'center', paddingVertical: 4, flexShrink: 0 },
+
+  flagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  flagChip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
+  flagChipDanger: { backgroundColor: '#fef2f2' },
+  flagChipInfo: { backgroundColor: cp.surfaceContainerLow },
+  flagTextDanger: { fontSize: 11, fontWeight: '600', color: '#b91c1c' },
+  flagTextInfo: { fontSize: 11, fontWeight: '600', color: cp.primaryContainer },
+
   statusTag: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
   statusTagText: { color: '#ffffff', fontSize: 10, fontWeight: '700' },
 
-  // DASHBOARD LAYOUT — single page, no scroll; clean grid, no overlapping
-  dashboard: {
-    flex: 1,
-    minHeight: 0,
-    flexDirection: 'row',
-    padding: 10,
-    gap: 10,
-  },
-  paneLeft: {
-    flex: 0.26,
-    minWidth: 0,
-    backgroundColor: '#ffffff',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    overflow: 'hidden',
-  },
-  paneCenter: {
-    flex: 0.48,
-    minWidth: 0,
-    minHeight: 0,
-    gap: 10,
-  },
-  paneRight: {
-    flex: 0.26,
-    minWidth: 0,
-    backgroundColor: '#ffffff',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    overflow: 'hidden',
-  },
-  paneHeader: {
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#e2e8f0',
-    backgroundColor: '#fafbfc',
-  },
-  paneHeaderNoBorder: {
-    paddingHorizontal: 12,
-    paddingTop: 10,
-    paddingBottom: 6,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  paneTitle: { fontSize: 11, fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: 0.5 },
-  paneBody: { flex: 1, padding: 12, minHeight: 0 },
-  paneBodyScroll: { paddingBottom: 16 },
-  sectionSpacer: { height: 10 },
-  divider: { height: 1, backgroundColor: '#e2e8f0', marginVertical: 8 },
-  label: { fontSize: 11, fontWeight: '700', color: '#94a3b8', textTransform: 'uppercase', marginBottom: 8 },
-  section: { marginBottom: 0 },
-  sectionFill: { flex: 1, minHeight: 0 },
-  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
-  linkText: { fontSize: 11, color: '#2563eb', fontWeight: '600' },
   cardSimple: {
     backgroundColor: '#ffffff',
     borderRadius: 10,
@@ -1831,25 +1901,6 @@ const styles = StyleSheet.create({
     color: '#fff',
   },
 
-  // FLAGS
-  flagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  flagChip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
-  flagText: { fontSize: 11, fontWeight: '600' },
-
-  // WRITE PRESCRIPTION BUTTON
-  writePrescriptionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: '#2563eb',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    marginBottom: 4,
-  },
-  writePrescriptionBtnText: { fontSize: 14, fontWeight: '600', color: '#fff' },
-
   // PRESCRIPTION SCHEDULE (legacy, kept for dailySchedule if used elsewhere)
   scheduleList: { paddingLeft: 4 },
   scheduleItem: { flexDirection: 'row', gap: 8, marginBottom: 0 },
@@ -1861,82 +1912,17 @@ const styles = StyleSheet.create({
   scheduleMed: { fontSize: 13, fontWeight: '600', color: '#334155' },
   scheduleDose: { fontSize: 11, color: '#64748b' },
 
-  // TREATMENT CARD
-  treatmentCard: {
-    flex: 0.45, backgroundColor: '#ffffff', borderRadius: 12, borderWidth: 1, borderColor: '#e2e8f0', overflow: 'hidden'
-  },
-  treatmentContent: { flex: 1, minHeight: 0, flexDirection: 'row', padding: 12, paddingTop: 0 },
-  treatmentList: { flex: 1, minHeight: 0, gap: 8 },
-  sessionRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  sessionText: { fontSize: 13, color: '#64748b', fontWeight: '500' },
-  textCompleted: { color: '#334155', textDecorationLine: 'line-through' },
-  textNext: { color: '#0f172a', fontWeight: '700' },
-  nextBadge: { backgroundColor: '#eff6ff', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
-  nextBadgeText: { fontSize: 10, color: '#2563eb', fontWeight: '600' },
-  progressCircleContainer: { justifyContent: 'center', alignItems: 'center', paddingLeft: 16 },
-  progressCircle: { width: 80, height: 80, borderRadius: 40, borderWidth: 6, borderColor: '#3b82f6', alignItems: 'center', justifyContent: 'center', borderRightColor: '#e2e8f0' },
-  progressPercent: { fontSize: 18, fontWeight: '800', color: '#0f172a' },
-  progressLabel: { fontSize: 10, color: '#64748b', fontWeight: '600' },
-
-  activeVisitCard: {
-    flex: 0.55,
-    minHeight: 0,
-    backgroundColor: '#ffffff',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    overflow: 'hidden',
-  },
-  dateTag: { backgroundColor: '#f1f5f9', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
-  dateTagText: { fontSize: 11, fontWeight: '600', color: '#64748b' },
-  visitContentScroll: { flex: 1, paddingHorizontal: 16 },
-  visitMain: { fontSize: 14, fontWeight: '700', color: '#0f172a', marginBottom: 2 },
-  visitSub: { fontSize: 12, fontWeight: '600', color: '#475569', marginBottom: 4 },
-  visitBody: { fontSize: 12, color: '#64748b', lineHeight: 16 },
-  actionRow: { flexDirection: 'row', padding: 12, gap: 10, borderTopWidth: 1, borderTopColor: '#e2e8f0' },
-  primaryBtn: { flex: 1, backgroundColor: '#2563eb', height: 40, borderRadius: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  primaryBtnText: { color: '#fff', fontWeight: '600', fontSize: 13 },
-  secondaryBtn: { width: 80, backgroundColor: '#f1f5f9', height: 40, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  secondaryBtnText: { color: '#475569', fontWeight: '600', fontSize: 13 },
-  consultSummaryCard: {
-    marginHorizontal: 12,
-    marginBottom: 12,
-    marginTop: 2,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 10,
-    backgroundColor: '#f8fafc',
-  },
-  consultSummaryHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  consultSummaryTitle: { fontSize: 12, fontWeight: '700', color: '#334155' },
-  consultSummaryBody: { gap: 4 },
-  consultSummaryDate: { fontSize: 10, color: '#64748b', fontWeight: '600' },
-  consultSummaryText: { fontSize: 12, color: '#0f172a', lineHeight: 17 },
-  emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   emptyText: { color: '#94a3b8' },
-
-  // VITALS COMPACT
-  vitalsCompact: { gap: 8 },
-  vitalRow: { flexDirection: 'row', gap: 8 },
-  vitalCell: { flex: 1, backgroundColor: '#f8fafc', padding: 8, borderRadius: 8 },
-  vitalLabelShort: { fontSize: 10, fontWeight: '700', color: '#64748b' },
-  vitalValueShort: { fontSize: 16, fontWeight: '700', color: '#0f172a' },
-
-  // REPORTS COMPACT
-  reportList: { gap: 8 },
+  label: { fontSize: 11, fontWeight: '700', color: '#94a3b8', textTransform: 'uppercase', marginBottom: 8 },
+  primaryBtn: { flex: 1, backgroundColor: '#2563eb', height: 36, borderRadius: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  primaryBtnText: { color: '#fff', fontWeight: '600', fontSize: 12 },
+  secondaryBtn: { width: 72, backgroundColor: '#f1f5f9', height: 36, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  secondaryBtnText: { color: '#475569', fontWeight: '600', fontSize: 12 },
   reportRowCompact: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 8, backgroundColor: '#f8fafc', borderRadius: 8 },
   reportName: { fontSize: 13, fontWeight: '600', color: '#334155' },
   reportDate: { fontSize: 11, color: '#94a3b8' },
   statusBadgeSmall: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
   statusTextSmall: { fontSize: 9, fontWeight: '700', color: '#fff' },
-  moreBtn: { marginTop: 8, alignItems: 'center' },
-  moreBtnText: { fontSize: 12, color: '#64748b', fontWeight: '500' },
   uploadReportBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1948,14 +1934,14 @@ const styles = StyleSheet.create({
   },
   uploadReportBtnText: { color: '#fff', fontSize: 11, fontWeight: '700' },
   pipelineSummaryCard: {
-    marginBottom: 12,
-    padding: 10,
-    borderRadius: 10,
+    padding: 8,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: '#bfdbfe',
     backgroundColor: '#eff6ff',
+    flexShrink: 0,
   },
-  pipelineSummaryTitle: { fontSize: 12, fontWeight: '700', color: '#1e40af', marginBottom: 4 },
+  pipelineSummaryTitle: { fontSize: 11, fontWeight: '700', color: '#1e40af', marginBottom: 2 },
   pipelineSummarySteps: { fontSize: 10, color: '#64748b', marginBottom: 6 },
   pipelineSummaryRisk: { fontSize: 12, fontWeight: '600', color: '#0f172a' },
   uploadPreview: { width: '100%', height: 200, marginVertical: 12, borderRadius: 8, backgroundColor: '#f1f5f9' },
@@ -2016,6 +2002,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#bfdbfe',
   },
+  medChipInner: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   medChipText: { fontSize: 13, color: '#1e40af', fontWeight: '600' },
   prescriptionDropZone: {
     minHeight: 160,
@@ -2033,12 +2020,15 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   suggestionsBox: {
-    marginTop: 8,
+    marginBottom: 8,
     borderWidth: 1,
     borderColor: '#e2e8f0',
     borderRadius: 8,
     backgroundColor: '#fff',
     maxHeight: 200,
+    zIndex: 50,
+    elevation: 8,
+    ...(Platform.OS === 'web' ? { boxShadow: '0 4px 12px rgba(15,23,42,0.12)' } : {}),
   },
   suggestionsScroll: { maxHeight: 200 },
   suggestionItem: {
@@ -2051,6 +2041,7 @@ const styles = StyleSheet.create({
     borderBottomColor: '#f1f5f9',
   },
   suggestionText: { fontSize: 14, color: '#334155', fontWeight: '500' },
+  prescriptionError: { color: '#b91c1c', fontSize: 12, fontWeight: '600', marginBottom: 10 },
   dosageBar: {
     marginTop: 12,
     padding: 12,

@@ -1,690 +1,808 @@
-import { StyleSheet, Text, View, ScrollView, TouchableOpacity, ActivityIndicator } from "react-native";
-import { Stack } from "expo-router";
-import { useState, useMemo, useEffect } from "react";
-import { FontAwesome5 } from '@expo/vector-icons';
-import Svg, { Path, Circle, Defs, LinearGradient, Stop, G, Text as SvgText } from "react-native-svg";
 import {
-  User, Calendar, Activity, Menu, SquareCheck, FileText,
-  Users, Mail, Bell, Clock
+  StyleSheet,
+  Text,
+  View,
+  TouchableOpacity,
+  Pressable,
+  ActivityIndicator,
+  Linking,
+  ScrollView,
+} from "react-native";
+import { Stack, router, useFocusEffect } from "expo-router";
+import { useState, useMemo, useCallback, useEffect } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Newspaper,
+  Filter,
 } from "lucide-react-native";
-import { useUser } from "@/contexts/user-context";
-import type { Appointment, Patient } from "@/types/medical";
+import { useAuth } from "@/contexts/auth-context";
+import { useMessages } from "@/contexts/messages-context";
+import type { Appointment, Patient, FinanceOverview, PubMedArticle } from "@/types/medical";
 import { apiFetch } from "@/services/api";
-
-const StethoscopeIcon = (props: any) => <FontAwesome5 name="stethoscope" {...props} />;
-
-
-const financialData = {
-  todaysRevenue: "4,250 EGP",
-  weeklyRevenue: "28,500 EGP",
-  avgPerPatient: "850 EGP",
-  pendingPayments: "3,150 EGP",
-  weeklyEarnings: [40, 60, 45, 80, 55, 70, 65], // Mock values for chart
-};
-
-const communicationItems = [
-  { title: "Patient messages/chat", icon: Mail, color: "#3b82f6", bg: "#eff6ff", count: 3 },
-  { title: "Internal staff messaging", icon: Users, color: "#a855f7", bg: "#f3e8ff", count: 5 },
-  { title: "Email notifications", icon: Mail, color: "#f59e0b", bg: "#fef3c7", count: 12 },
-  { title: "SMS reminders queue", icon: Bell, color: "#10b981", bg: "#d1fae5", count: 0 },
-];
-
-const todos = [
-  { text: "Check patient report", priority: "High", color: "#ef4444" },
-  { text: "Request for festive holiday", priority: "High", color: "#ef4444" },
-  { text: "Order new medicine stock", priority: "Low", color: "#22c55e" },
-  { text: "Remind for lunch in hotel", priority: "Normal", color: "#64748b" },
-];
-
-// --- Components ---
-
-function AreaChart() {
-  return (
-    <View style={{ height: 120, marginTop: 10 }}>
-      <Svg height="100%" width="100%" viewBox="0 0 300 100" preserveAspectRatio="none">
-        <Defs>
-          <LinearGradient id="grad" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0" stopColor="#3b82f6" stopOpacity="0.4" />
-            <Stop offset="1" stopColor="#3b82f6" stopOpacity="0" />
-          </LinearGradient>
-          <LinearGradient id="grad2" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0" stopColor="#ec4899" stopOpacity="0.4" />
-            <Stop offset="1" stopColor="#ec4899" stopOpacity="0" />
-          </LinearGradient>
-        </Defs>
-        <Path d="M0,80 C50,80 50,20 100,20 C150,20 150,60 200,60 C250,60 250,10 300,10 L300,100 L0,100 Z" fill="url(#grad2)" stroke="#ec4899" strokeWidth="2" />
-        <Path d="M0,90 C60,90 60,40 120,40 C180,40 180,70 240,70 C280,70 280,30 300,30 L300,100 L0,100 Z" fill="url(#grad)" stroke="#3b82f6" strokeWidth="2" />
-      </Svg>
-    </View>
-  );
-}
-
-// --- Components ---
+import PatientQueue from "@/components/PatientQueue";
+import { localDateString } from "@/utils/date";
+import { sortTodayQueue, queueStatus } from "@/utils/queue";
+import { cp } from "@/constants/carepulse-theme";
+import { useReadPublications } from "@/hooks/use-read-publications";
+import {
+  DASHBOARD_DEMO_MODE,
+  DEMO_MESSAGES,
+  DEMO_RESEARCH,
+  DEMO_FINANCE,
+  DEMO_VISIT_STATS,
+  DEMO_WEEKLY_CHART,
+  buildDemoAppointments,
+} from "@/constants/dashboard-demo";
 
 interface DaySummary {
   date: string;
-  hasSurgery: boolean;
-  hasClinic: boolean;
   count: number;
-  details: string;
 }
 
-function MiniCalendar({ appointments }: { appointments: Appointment[] }) {
-  const [viewMode, setViewMode] = useState<'daily' | 'weekly' | 'monthly'>('weekly');
-  const [selectedDay, setSelectedDay] = useState<DaySummary | null>(null);
-  const { userId } = useUser();
+function MiniCalendar({ appointments, doctorId }: { appointments: Appointment[]; doctorId: string }) {
+  const [viewMonth, setViewMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
 
-  const days = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+  const weekdays = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
   const today = new Date();
 
   const summaries = useMemo(() => {
     const data: Record<string, DaySummary> = {};
-    appointments.filter(a => a.doctorId === userId).forEach(a => {
-      const d = a.date;
-      if (!data[d]) {
-        data[d] = { date: d, hasSurgery: false, hasClinic: false, count: 0, details: '' };
-      }
-      data[d].count++;
-      if (a.type === 'surgery') data[d].hasSurgery = true;
-      else data[d].hasClinic = true;
-      data[d].details = data[d].hasSurgery ? 'Surgery Scheduled' : 'Regular Clinic';
+    appointments.filter((a) => a.doctorId === doctorId).forEach((a) => {
+      if (!data[a.date]) data[a.date] = { date: a.date, count: 0 };
+      data[a.date].count++;
     });
     return data;
-  }, [userId, appointments]);
+  }, [doctorId, appointments]);
 
-  const { daysInView, leadingEmpty } = useMemo(() => {
-    const ref = new Date();
-    if (viewMode === 'monthly') {
-      const y = ref.getFullYear();
-      const m = ref.getMonth();
-      const startOfMonth = new Date(y, m, 1);
-      const endOfMonth = new Date(y, m + 1, 0);
-      const leading = startOfMonth.getDay();
-      const numDays = endOfMonth.getDate();
-      return {
-        daysInView: Array.from({ length: numDays }, (_, i) => new Date(y, m, i + 1)),
-        leadingEmpty: Array(leading).fill(null)
-      };
-    }
-    if (viewMode === 'weekly') {
-      const start = new Date(ref);
-      start.setDate(ref.getDate() - ref.getDay());
-      return {
-        daysInView: Array.from({ length: 7 }, (_, i) => {
-          const d = new Date(start);
-          d.setDate(start.getDate() + i);
-          return d;
-        }),
-        leadingEmpty: []
-      };
-    }
-    return { daysInView: [ref], leadingEmpty: [] };
-  }, [viewMode]);
+  const weeks = useMemo(() => {
+    const y = viewMonth.getFullYear();
+    const m = viewMonth.getMonth();
+    const first = new Date(y, m, 1);
+    const last = new Date(y, m + 1, 0);
+    const leading = (first.getDay() + 6) % 7;
+    const cells: (Date | null)[] = [
+      ...Array(leading).fill(null),
+      ...Array.from({ length: last.getDate() }, (_, i) => new Date(y, m, i + 1)),
+    ];
+    const trailing = (7 - (cells.length % 7)) % 7;
+    for (let i = 0; i < trailing; i++) cells.push(null);
+    const rows: (Date | null)[][] = [];
+    for (let i = 0; i < cells.length; i += 7) rows.push(cells.slice(i, i + 7));
+    return rows;
+  }, [viewMonth]);
 
-  const todayStr = today.toISOString().split('T')[0];
-  const nextTodaySlot = useMemo(() => {
-    return appointments
-      .filter((a) => a.doctorId === userId && a.date === todayStr)
-      .sort((a, b) => a.time.localeCompare(b.time))[0];
-  }, [appointments, userId, todayStr]);
+  const goToMonth = (delta: number) => {
+    setViewMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
+  };
 
   return (
-    <View style={miniCalStyles.container}>
-      {selectedDay && (
-        <TouchableOpacity style={miniCalStyles.tooltip} activeOpacity={1} onPress={() => setSelectedDay(null)}>
-          <View style={miniCalStyles.tooltipArrow} />
-          <Text style={miniCalStyles.tooltipTitle}>{selectedDay.hasSurgery ? 'Surgery day' : 'Clinic day'}</Text>
-          <Text style={miniCalStyles.tooltipBody}>{new Date(selectedDay.date).toLocaleDateString()}</Text>
-          <Text style={miniCalStyles.tooltipBody}>{selectedDay.count} Appointments</Text>
-        </TouchableOpacity>
-      )}
-
-      <View style={miniCalStyles.header}>
-        <View style={miniCalStyles.toggle}>
-          {['daily', 'weekly', 'monthly'].map((m) => (
-            <TouchableOpacity
-              key={m}
-              onPress={() => setViewMode(m as any)}
-              style={[miniCalStyles.toggleBtn, viewMode === m && miniCalStyles.toggleActive]}
-            >
-              <Text style={[miniCalStyles.toggleText, viewMode === m && miniCalStyles.toggleTextActive]}>
-                {m === 'daily' ? 'Day' : m === 'weekly' ? 'Week' : 'Month'}
-              </Text>
-            </TouchableOpacity>
-          ))}
+    <View style={calStyles.container}>
+      <View style={calStyles.header}>
+        <Text style={calStyles.monthTitle}>
+          {viewMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+        </Text>
+        <View style={calStyles.nav}>
+          <TouchableOpacity style={calStyles.navBtn} onPress={() => goToMonth(-1)}>
+            <ChevronLeft size={16} color={cp.onSurfaceVariant} />
+          </TouchableOpacity>
+          <TouchableOpacity style={calStyles.navBtn} onPress={() => goToMonth(1)}>
+            <ChevronRight size={16} color={cp.onSurfaceVariant} />
+          </TouchableOpacity>
         </View>
-        <View style={{ alignItems: 'flex-end' }}>
-          <Text style={miniCalStyles.monthText}>
-            {viewMode === 'monthly'
-              ? today.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
-              : viewMode === 'weekly' && daysInView.length === 7
-                ? `${daysInView[0].toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${daysInView[6].toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
-                : today.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
-          </Text>
-          {viewMode !== 'daily' && (
-            <View style={miniCalStyles.inlineLegend}>
-              <View style={miniCalStyles.legendItem}><View style={[miniCalStyles.dotSmall, { backgroundColor: '#ef4444' }]} /><Text style={miniCalStyles.legendText}>Surg</Text></View>
-              <View style={miniCalStyles.legendItem}><View style={[miniCalStyles.dotSmall, { backgroundColor: '#3b82f6' }]} /><Text style={miniCalStyles.legendText}>Clin</Text></View>
+      </View>
+
+      <View style={calStyles.weekdayRow}>
+        {weekdays.map((d) => (
+          <Text key={d} style={calStyles.weekday}>{d}</Text>
+        ))}
+      </View>
+
+      <View style={calStyles.weeksBody}>
+        {weeks.map((week, wi) => (
+          <View key={wi} style={calStyles.weekRow}>
+            {week.map((d, di) => {
+              if (!d) return <View key={di} style={calStyles.dayCell} />;
+              const dateStr = localDateString(d);
+              const summary = summaries[dateStr];
+              const isToday =
+                d.getDate() === today.getDate() &&
+                d.getMonth() === today.getMonth() &&
+                d.getFullYear() === today.getFullYear();
+              const hasAppt = (summary?.count ?? 0) > 0;
+
+              return (
+                <Pressable
+                  key={di}
+                  style={[calStyles.dayCell, isToday && calStyles.dayToday]}
+                  onPress={() => router.push(`/appointments/${dateStr}`)}
+                >
+                  <Text style={[calStyles.dayText, isToday && calStyles.dayTextToday]}>{d.getDate()}</Text>
+                  {hasAppt && !isToday && <View style={calStyles.apptDot} />}
+                  {hasAppt && isToday && <View style={calStyles.apptDotToday} />}
+                </Pressable>
+              );
+            })}
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+const calStyles = StyleSheet.create({
+  container: { flex: 1, minHeight: 0 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  monthTitle: { fontSize: 15, fontWeight: '600', color: cp.onSurface },
+  nav: { flexDirection: 'row', gap: 2 },
+  navBtn: { padding: 4, borderRadius: 6 },
+  weekdayRow: { flexDirection: 'row', marginBottom: 2 },
+  weekday: {
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 9,
+    fontWeight: '700',
+    color: cp.onSurfaceVariant,
+    paddingVertical: 4,
+  },
+  weeksBody: { flex: 1, minHeight: 0 },
+  weekRow: { flex: 1, flexDirection: 'row', minHeight: 0 },
+  dayCell: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 0,
+    position: 'relative',
+  },
+  dayToday: {
+    backgroundColor: cp.primary,
+    borderRadius: 999,
+    marginHorizontal: 2,
+  },
+  dayText: { fontSize: 12, color: cp.onSurface },
+  dayTextToday: { color: cp.onPrimary, fontWeight: '700' },
+  apptDot: {
+    position: 'absolute',
+    bottom: 2,
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#996100',
+  },
+  apptDotToday: {
+    position: 'absolute',
+    bottom: 2,
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: cp.onPrimary,
+  },
+});
+
+function MedicalResearchCard({
+  articles,
+  loading,
+  error,
+}: {
+  articles: PubMedArticle[];
+  loading: boolean;
+  error: string | null;
+}) {
+  const { isRead, markRead, unreadCount } = useReadPublications();
+  const unread = unreadCount(articles);
+
+  const openArticle = async (article: PubMedArticle) => {
+    if (!isRead(article.pmid)) {
+      await markRead(article.pmid);
+    }
+    Linking.openURL(article.url).catch((e) => console.error('Failed to open PubMed link', e));
+  };
+
+  return (
+    <View style={[styles.clinicalCard, styles.researchCard]}>
+      <View style={styles.cardHeaderRow}>
+        <View style={styles.researchTitleRow}>
+          <Text style={styles.cardTitle}>Medical Research</Text>
+          {unread > 0 && (
+            <View style={styles.unreadBadge}>
+              <Text style={styles.unreadBadgeText}>+{unread}</Text>
             </View>
           )}
         </View>
+        <Newspaper size={18} color={cp.onSurfaceVariant} />
       </View>
 
-      <View style={miniCalStyles.grid}>
-        {viewMode !== 'daily' ? (
-          <>
-            {days.map((d, i) => <Text key={`${d}-${i}`} style={miniCalStyles.dayLabel}>{d}</Text>)}
-            {leadingEmpty.map((_, i) => <View key={`empty-${i}`} style={miniCalStyles.dayBox} />)}
-            {daysInView.map((d, i) => {
-              const dateStr = d.toISOString().split('T')[0];
-              const summary = summaries[dateStr];
-              const isToday = d.getDate() === today.getDate() && d.getMonth() === today.getMonth();
-              const isMonthly = viewMode === 'monthly';
-
+      <View style={styles.researchBody}>
+        {loading ? (
+          <View style={styles.centered}>
+            <ActivityIndicator size="small" color={cp.primary} />
+          </View>
+        ) : error ? (
+          <Text style={styles.errorText}>{error}</Text>
+        ) : articles.length === 0 ? (
+          <Text style={styles.mutedText}>No articles found</Text>
+        ) : (
+          <ScrollView
+            style={styles.researchScroll}
+            contentContainerStyle={styles.researchScrollContent}
+            showsVerticalScrollIndicator
+            nestedScrollEnabled
+          >
+            {articles.map((article) => {
+              const read = isRead(article.pmid);
               return (
                 <TouchableOpacity
-                  key={i}
-                  style={[
-                    miniCalStyles.dayBox,
-                    isToday && miniCalStyles.todayBox,
-                    isMonthly && miniCalStyles.dayBoxSmall
-                  ]}
-                  onPress={() => summary && setSelectedDay(summary)}
+                  key={article.pmid}
+                  style={[styles.researchRow, !read && styles.researchRowUnread]}
+                  onPress={() => openArticle(article)}
+                  activeOpacity={0.7}
                 >
-                  <Text style={[
-                    miniCalStyles.dayText,
-                    isToday && miniCalStyles.todayText,
-                    isMonthly && { fontSize: 9 }
-                  ]}>{d.getDate()}</Text>
-                  <View style={miniCalStyles.indicatorRow}>
-                    {summary?.hasSurgery && <View style={[miniCalStyles.dot, { backgroundColor: '#ef4444' }]} />}
-                    {summary?.hasClinic && <View style={[miniCalStyles.dot, { backgroundColor: '#3b82f6' }]} />}
-                  </View>
+                  <Text
+                    style={[styles.researchTitle, !read && styles.researchTitleUnread]}
+                    numberOfLines={2}
+                  >
+                    {article.title}
+                  </Text>
+                  <Text
+                    style={[styles.researchMeta, !read && styles.researchMetaUnread]}
+                    numberOfLines={1}
+                  >
+                    {[article.journal || 'PubMed', article.pub_date].filter(Boolean).join(' · ')}
+                  </Text>
                 </TouchableOpacity>
               );
             })}
-          </>
-        ) : (
-          <View style={miniCalStyles.dailyView}>
-            <View style={miniCalStyles.dailyPulse}>
-              <View style={[miniCalStyles.pulseDot, { backgroundColor: summaries[todayStr]?.hasSurgery ? '#ef4444' : '#10b981' }]} />
-              <Text style={miniCalStyles.dailyText}>Today: {summaries[todayStr]?.count || 0} slots</Text>
-            </View>
-            <View style={miniCalStyles.dailyMeta}>
-              <Text style={miniCalStyles.dailySub}>
-                {nextTodaySlot
-                  ? `Next: ${nextTodaySlot.patientName} @ ${nextTodaySlot.time}`
-                  : 'No appointments today'}
-              </Text>
-            </View>
-          </View>
+          </ScrollView>
         )}
       </View>
     </View>
   );
 }
 
-const miniCalStyles = StyleSheet.create({
-  container: { position: 'relative', flex: 1 },
-  dayBoxSmall: { width: '14.28%', height: 20, alignItems: 'center', justifyContent: 'center', marginBottom: 0 },
-  tooltip: {
-    position: 'absolute', top: -10, left: 0, right: 0, backgroundColor: '#1e293b',
-    borderRadius: 12, padding: 12, zIndex: 100,
-    shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 10, elevation: 5
-  },
-  tooltipArrow: {
-    position: 'absolute', bottom: -6, left: '50%', marginLeft: -6,
-    width: 12, height: 12, backgroundColor: '#1e293b', transform: [{ rotate: '45deg' }]
-  },
-  tooltipTitle: { color: '#fff', fontSize: 13, fontWeight: '700', marginBottom: 4 },
-  tooltipBody: { color: '#94a3b8', fontSize: 11, marginBottom: 2 },
-  tooltipNote: { color: '#3b82f6', fontSize: 10, fontWeight: '600' },
+function BarChart({ data, todayIndex }: { data: number[]; todayIndex: number }) {
+  const max = Math.max(...data, 1);
+  const labels = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  return (
+    <View style={chartStyles.wrap}>
+      <View style={chartStyles.bars}>
+        {data.map((value, index) => {
+          const h = Math.max(4, (value / max) * 56);
+          const isToday = index === todayIndex;
+          return (
+            <View key={index} style={chartStyles.barCol}>
+              <View
+                style={[
+                  chartStyles.bar,
+                  { height: h },
+                  isToday ? chartStyles.barToday : chartStyles.barDefault,
+                ]}
+              />
+            </View>
+          );
+        })}
+      </View>
+      <View style={chartStyles.labels}>
+        {labels.map((l, i) => (
+          <Text key={i} style={[chartStyles.label, i === todayIndex && chartStyles.labelToday]}>{l}</Text>
+        ))}
+      </View>
+    </View>
+  );
+}
 
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 },
-  monthText: { fontSize: 10, fontWeight: '700', color: '#1e293b' },
-  toggle: { flexDirection: 'row', backgroundColor: '#f1f5f9', borderRadius: 8, padding: 2 },
-  toggleBtn: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
-  toggleActive: { backgroundColor: '#fff', shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 2, elevation: 1 },
-  toggleText: { fontSize: 9, fontWeight: '600', color: '#64748b' },
-  toggleTextActive: { color: '#3b82f6' },
-
-  inlineLegend: { flexDirection: 'row', gap: 6, marginTop: 2 },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  dotSmall: { width: 4, height: 4, borderRadius: 2 },
-  legendText: { fontSize: 8, color: '#64748b', fontWeight: '500' },
-
-  grid: { flexDirection: 'row', flexWrap: 'wrap', flex: 1 },
-  dayLabel: { width: '14.28%', textAlign: 'center', fontSize: 8, fontWeight: '700', color: '#94a3b8', marginBottom: 2 },
-  dayBox: { width: '14.28%', height: 26, alignItems: 'center', justifyContent: 'center', marginBottom: 1 },
-  dayText: { fontSize: 10, color: '#1e293b', fontWeight: '500' },
-  todayBox: { backgroundColor: '#eff6ff', borderRadius: 6, borderWidth: 1, borderColor: '#3b82f6' },
-  todayText: { color: '#3b82f6', fontWeight: '700' },
-
-  indicatorRow: { flexDirection: 'row', gap: 2, marginTop: 0 },
-  dot: { width: 3, height: 3, borderRadius: 1.5 },
-
-  dailyView: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 6 },
-  dailyPulse: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#f8fafc', padding: 8, borderRadius: 10, width: '100%' },
-  pulseDot: { width: 6, height: 6, borderRadius: 3 },
-  dailyText: { fontSize: 11, fontWeight: '700', color: '#1e293b' },
-  dailyMeta: { width: '100%', paddingHorizontal: 4 },
-  dailySub: { fontSize: 9, color: '#64748b' },
+const chartStyles = StyleSheet.create({
+  wrap: { marginTop: 'auto' as const, paddingTop: 8 },
+  bars: { flexDirection: 'row', alignItems: 'flex-end', height: 56, gap: 4, paddingHorizontal: 2 },
+  barCol: { flex: 1, alignItems: 'center', justifyContent: 'flex-end' },
+  bar: { width: '100%', borderTopLeftRadius: 3, borderTopRightRadius: 3 },
+  barDefault: { backgroundColor: cp.outlineVariant },
+  barToday: { backgroundColor: cp.primaryContainer },
+  labels: { flexDirection: 'row', marginTop: 6, paddingHorizontal: 2 },
+  label: { flex: 1, textAlign: 'center', fontSize: 9, fontWeight: '700', color: cp.onSurfaceVariant },
+  labelToday: { color: cp.primary },
 });
 
+function formatRelativeTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const diffMs = Date.now() - d.getTime();
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins} min${mins === 1 ? '' : 's'} ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} day${days === 1 ? '' : 's'} ago`;
+}
+
+type RecentMessageItem = {
+  id: string;
+  label: string;
+  body: string;
+  at?: string;
+  unread: boolean;
+  dotColor: string;
+  href?: string;
+};
+
+function RecentMessagesCard() {
+  const { staffMessages, patientThreads, peer } = useMessages();
+
+  const items = useMemo(() => {
+    const list: RecentMessageItem[] = [];
+
+    if (staffMessages.length > 0) {
+      const latest = staffMessages[staffMessages.length - 1];
+      const fromPeer = latest.senderId === peer.id;
+      list.push({
+        id: `staff-${latest.id}`,
+        label: peer.name || 'Receptionist',
+        body: latest.body,
+        at: latest.createdAt,
+        unread: fromPeer && !latest.read,
+        dotColor: fromPeer && !latest.read ? cp.error : cp.primary,
+      });
+    }
+
+    for (const thread of patientThreads) {
+      list.push({
+        id: `patient-${thread.patientId}`,
+        label: `Patient: ${thread.patientName}`,
+        body: thread.lastMessage,
+        at: thread.lastAt,
+        unread: thread.unreadCount > 0,
+        dotColor: thread.unreadCount > 0 ? cp.error : '#996100',
+        href: '/messages?tab=patients',
+      });
+    }
+
+    return list
+      .sort((a, b) => {
+        const ta = a.at ? new Date(a.at).getTime() : 0;
+        const tb = b.at ? new Date(b.at).getTime() : 0;
+        return tb - ta;
+      })
+      .slice(0, 4);
+  }, [staffMessages, patientThreads, peer]);
+
+  const displayItems = DASHBOARD_DEMO_MODE || items.length === 0 ? DEMO_MESSAGES : items;
+
+  return (
+    <View style={styles.messagesCard}>
+      <View style={styles.messagesHeader}>
+        <Text style={styles.cardTitle}>Recent Messages</Text>
+        <TouchableOpacity onPress={() => router.push('/messages')}>
+          <Text style={styles.viewAllLink}>View All</Text>
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.messagesGrid}>
+        {displayItems.map((item) => (
+          <TouchableOpacity
+            key={item.id}
+            style={styles.messageTile}
+            onPress={() => router.push((item.href ?? '/messages') as '/messages')}
+            activeOpacity={0.75}
+          >
+            <View style={[styles.messageDot, { backgroundColor: item.dotColor }]} />
+            <View style={styles.messageTileBody}>
+              <View style={styles.messageTileTop}>
+                <Text style={styles.messageSender} numberOfLines={1}>
+                  {item.label}
+                </Text>
+                <Text style={styles.messageTime}>{formatRelativeTime(item.at).toUpperCase()}</Text>
+              </View>
+              <Text style={styles.messagePreview} numberOfLines={1}>
+                {item.body}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 export default function DashboardScreen() {
-  const { userId } = useUser();
+  const { isReady, session } = useAuth();
+  const doctorId = session?.userId ?? '';
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [patients, setPatients] = useState<Patient[]>([]);
+  const [finance, setFinance] = useState<FinanceOverview | null>(null);
+  const [diabetesNews, setDiabetesNews] = useState<PubMedArticle[]>([]);
+  const [newsLoading, setNewsLoading] = useState(true);
+  const [newsError, setNewsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const todayDate = new Date().toISOString().split('T')[0];
+  const todayDate = localDateString();
 
-  useEffect(() => {
-    let mounted = true;
+  const loadDashboard = useCallback(() => {
+    if (!doctorId) return;
     setLoading(true);
-    Promise.all([apiFetch<Appointment[]>('/appointments/'), apiFetch<Patient[]>('/patients/')])
-      .then(([ap, pat]) => {
-        if (mounted) {
-          setAppointments(ap);
-          setPatients(pat);
-          setLoadError(null);
-        }
+    Promise.all([
+      apiFetch<Appointment[]>(`/appointments/?doctor_id=${encodeURIComponent(doctorId)}&limit=500`),
+      apiFetch<Patient[]>('/patients/'),
+      apiFetch<FinanceOverview>(`/finance/overview?doctor_id=${encodeURIComponent(doctorId)}`),
+    ])
+      .then(([ap, pat, fin]) => {
+        setAppointments(ap);
+        setPatients(pat);
+        setFinance(fin);
+        setLoadError(null);
       })
       .catch((e) => {
         console.error(e);
-        if (mounted) setLoadError(e instanceof Error ? e.message : 'Failed to load dashboard data');
+        setLoadError(e instanceof Error ? e.message : 'Failed to load dashboard data');
       })
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-    return () => {
-      mounted = false;
-    };
+      .finally(() => setLoading(false));
+  }, [doctorId]);
+
+  useEffect(() => {
+    if (isReady && doctorId) loadDashboard();
+  }, [isReady, doctorId, loadDashboard]);
+
+  const loadDiabetesNews = useCallback(() => {
+    setNewsLoading(true);
+    apiFetch<PubMedArticle[]>('/news/diabetes?limit=8')
+      .then((articles) => {
+        setDiabetesNews(articles);
+        setNewsError(null);
+      })
+      .catch((e) => {
+        console.error(e);
+        setNewsError(e instanceof Error ? e.message : 'Failed to load PubMed news');
+      })
+      .finally(() => setNewsLoading(false));
   }, []);
 
-  const statCards = useMemo(() => {
-    const mineA = appointments.filter((a) => a.doctorId === userId);
-    const mineP = patients.filter((p) => p.assignedDoctorId === userId);
-    const surgeryUpcoming = mineA.filter(
-      (a) => a.type === 'surgery' && a.date >= todayDate && a.status === 'scheduled'
-    ).length;
-    const todayAppts = mineA.filter((a) => a.date === todayDate).length;
-    return [
-      {
-        title: 'Upcoming surgeries',
-        value: String(surgeryUpcoming),
-        sub: 'Scheduled (from server)',
-        icon: StethoscopeIcon,
-        color: '#3b82f6',
-        bg: '#eff6ff',
-      },
-      {
-        title: "Today's visits",
-        value: String(todayAppts),
-        sub: 'Appointments today',
-        icon: Calendar,
-        color: '#f59e0b',
-        bg: '#fef3c7',
-      },
-      {
-        title: 'My patients',
-        value: String(mineP.length),
-        sub: 'Assigned to you',
-        icon: Activity,
-        color: '#10b981',
-        bg: '#d1fae5',
-      },
-    ];
-  }, [appointments, patients, userId, todayDate]);
+  useFocusEffect(
+    useCallback(() => {
+      if (!doctorId) return;
+      loadDashboard();
+      loadDiabetesNews();
+      const timer = setInterval(loadDashboard, 10000);
+      const newsTimer = setInterval(loadDiabetesNews, 30 * 60 * 1000);
+      return () => {
+        clearInterval(timer);
+        clearInterval(newsTimer);
+      };
+    }, [doctorId, loadDashboard, loadDiabetesNews])
+  );
 
   const todayAppointments = useMemo(() => {
-    return appointments
-      .filter((a) => a.date === todayDate && a.doctorId === userId)
-      .sort((a, b) => a.time.localeCompare(b.time));
-  }, [appointments, userId, todayDate]);
+    const source = DASHBOARD_DEMO_MODE
+      ? buildDemoAppointments(todayDate, doctorId)
+      : appointments;
+    return sortTodayQueue(source, todayDate);
+  }, [appointments, todayDate, doctorId]);
 
-  return (
-    <View style={styles.container}>
-      <Stack.Screen options={{ headerShown: false }} />
-      <View style={styles.contentContainer}>
-        {loadError && (
-          <View style={styles.errorBanner}>
-            <Text style={styles.errorBannerText}>{loadError}</Text>
-          </View>
-        )}
-        {loading && (
-          <View style={styles.loadingRow}>
-            <ActivityIndicator color="#3b82f6" />
-            <Text style={styles.loadingText}>Loading dashboard…</Text>
-          </View>
-        )}
-
-        {/* ROW 1: STATUS CARDS */}
-        <View style={styles.row}>
-          {statCards.map((s, i) => (
-            <View key={i} style={styles.statCard}>
-              <View style={styles.statTop}>
-                <View>
-                  <Text style={styles.statTitle}>{s.title}</Text>
-                  <View style={styles.statIconRow}>
-                    <View style={[styles.iconBox, { backgroundColor: s.bg }]}>
-                      <s.icon size={16} color={s.color} />
-                    </View>
-                    <Text style={styles.statValue}>{s.value}</Text>
-                  </View>
-                </View>
-              </View>
-              <Text style={[styles.statSub, { color: s.color }]}>{s.sub}</Text>
-            </View>
-          ))}
-        </View>
-
-        {/* ROW 2: CHARTS */}
-        <View style={[styles.row, { flex: 1.2 }]}>
-          <View style={[styles.card, { flex: 2 }]}>
-            <View style={styles.cardHeader}>
-              <Text style={[styles.cardTitle, { fontSize: 12 }]}>Analytics</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-                <Text style={{ fontSize: 9, color: '#64748b' }}>This week</Text>
-                <FontAwesome5 name="chevron-down" size={8} color="#64748b" />
-              </View>
-            </View>
-
-            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', paddingHorizontal: 4, paddingBottom: 12 }}>
-              {[
-                { d: 'Mon', a: 40, c: 10 },
-                { d: 'Tue', a: 60, c: 5 },
-                { d: 'Wed', a: 50, c: 15 },
-                { d: 'Thu', a: 80, c: 10, l: '7' },
-                { d: 'Fri', a: 50, c: 5 },
-                { d: 'Sat', a: 30, c: 0 },
-                { d: 'Sun', a: 20, c: 0 }
-              ].map((day, i) => (
-                <View key={i} style={{ alignItems: 'center', gap: 2, width: 20 }}>
-                  {day.l && <Text style={{ fontSize: 10, fontWeight: '700', color: '#3b82f6', marginBottom: -4 }}>{day.l}</Text>}
-                  <View style={{ width: 8, height: 60, borderRadius: 4, backgroundColor: '#f1f5f9', justifyContent: 'flex-end', overflow: 'hidden' }}>
-                    <View style={{ width: '100%', height: `${day.a}%`, backgroundColor: '#a855f7' }}>
-                      <View style={{ width: '100%', height: `${day.c}%`, backgroundColor: '#ec4899', position: 'absolute', bottom: 0 }} />
-                    </View>
-                  </View>
-                  <Text style={{ fontSize: 9, color: '#94a3b8' }}>{day.d.charAt(0)}</Text>
-                </View>
-              ))}
-            </View>
-
-            <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 12, marginBottom: 12 }}>
-              <View style={styles.legendItem}><View style={[styles.dot, { backgroundColor: '#a855f7' }]} /><Text style={styles.legendText}>Appointments</Text></View>
-              <View style={styles.legendItem}><View style={[styles.dot, { backgroundColor: '#ec4899' }]} /><Text style={styles.legendText}>Cancelled</Text></View>
-            </View>
-
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 8 }}>
-              <View>
-                <Text style={{ fontSize: 10, color: '#64748b', marginBottom: 2 }}>Patients</Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <Text style={{ fontSize: 14, fontWeight: '700', color: '#1e293b' }}>
-                    {patients.filter((p) => p.assignedDoctorId === userId).length}
-                  </Text>
-                </View>
-              </View>
-              <View>
-                <Text style={{ fontSize: 10, color: '#64748b', marginBottom: 2 }}>New-type visits</Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <Text style={{ fontSize: 14, fontWeight: '700', color: '#1e293b' }}>
-                    {appointments.filter((a) => a.doctorId === userId && a.type === 'new').length}
-                  </Text>
-                </View>
-              </View>
-            </View>
-          </View>
-
-          <View style={[styles.card, { flex: 1 }]}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Schedule</Text>
-            </View>
-            <MiniCalendar appointments={appointments} />
-          </View>
-
-          <View style={[styles.card, { flex: 1 }]}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Financial Summary</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
-                <View>
-                  <Text style={{ fontSize: 10, color: '#64748b', marginBottom: 2 }}>Today's Revenue</Text>
-                  <Text style={{ fontSize: 16, fontWeight: '700', color: '#1e293b' }}>{financialData.todaysRevenue}</Text>
-                </View>
-                <View style={{ alignItems: 'flex-end' }}>
-                  <Text style={{ fontSize: 10, color: '#64748b', marginBottom: 2 }}>Weekly Revenue</Text>
-                  <Text style={{ fontSize: 16, fontWeight: '700', color: '#10b981' }}>{financialData.weeklyRevenue}</Text>
-                </View>
-              </View>
-
-              <View style={{ height: 60, marginBottom: 12 }}>
-                <BarChart data={financialData.weeklyEarnings} />
-              </View>
-
-              <View style={{ borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 8, gap: 4 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ fontSize: 10, color: '#64748b' }}>Avg per Patient</Text>
-                  <Text style={{ fontSize: 11, fontWeight: '600', color: '#1e293b' }}>{financialData.avgPerPatient}</Text>
-                </View>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ fontSize: 10, color: '#64748b' }}>Pending Payments</Text>
-                  <Text style={{ fontSize: 11, fontWeight: '600', color: '#ef4444' }}>{financialData.pendingPayments}</Text>
-                </View>
-              </View>
-            </View>
-          </View>
-        </View>
-
-        {/* ROW 3: LISTS */}
-        <View style={[styles.row, { flex: 1 }]}>
-          <View style={[styles.card, { flex: 1.8 }]}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Todays Appointment</Text>
-            </View>
-            <View style={styles.tableHeader}>
-              <Text style={[styles.th, { flex: 1.5 }]}>Patient Name</Text>
-              <Text style={[styles.th, { flex: 1 }]}>Type</Text>
-              <Text style={[styles.th, { flex: 1.2 }]}>Status</Text>
-              <Text style={[styles.th, { flex: 1.3, textAlign: 'center' }]}>Actions</Text>
-            </View>
-            <ScrollView nestedScrollEnabled>
-              {todayAppointments.map((a, i) => (
-                <View key={i} style={styles.tableRow}>
-                  <View style={{ flex: 1.5, flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                    <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: '#cbd5e1' }} />
-                    <Text style={[styles.tdText, { fontSize: 10 }]} numberOfLines={1}>{a.patientName}</Text>
-                  </View>
-                  <Text style={[styles.td, { flex: 1, fontSize: 10 }]}>
-                    {a.type === 'follow-up' ? 'Follow-up' : a.type === 'surgery' ? 'Surgery' : 'New'}
-                  </Text>
-                  <View style={{ flex: 1.2 }}>
-                    <View style={[
-                      styles.tag,
-                      a.checkInStatus === 'waiting' && { backgroundColor: '#fee2e2' },
-                      a.checkInStatus === 'in-progress' && { backgroundColor: '#fef3c7' },
-                      a.checkInStatus === 'completed' && { backgroundColor: '#d1fae5' },
-                    ]}>
-                      <Text style={[
-                        styles.tagText,
-                        { fontSize: 8 },
-                        a.checkInStatus === 'waiting' && { color: '#dc2626' },
-                        a.checkInStatus === 'in-progress' && { color: '#d97706' },
-                        a.checkInStatus === 'completed' && { color: '#059669' },
-                      ]}>
-                        {a.checkInStatus?.toUpperCase() || 'WAITING'}
-                      </Text>
-                    </View>
-                  </View>
-                  <View style={{ flex: 1.3, flexDirection: 'row', justifyContent: 'center', gap: 10 }}>
-                    <TouchableOpacity onPress={() => alert(`Delaying ${a.patientName}'s appointment by 10 mins`)}>
-                      <Clock size={16} color="#f59e0b" />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => alert(`Opening EHR for ${a.patientName}`)}>
-                      <FileText size={16} color="#ef4444" />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ))}
-            </ScrollView>
-          </View>
-
-          <View style={[styles.card, { flex: 1 }]}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Communication Center</Text>
-            </View>
-            <ScrollView nestedScrollEnabled>
-              {communicationItems.map((item, i) => (
-                <View key={i} style={styles.docRow}>
-                  <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: item.bg, alignItems: 'center', justifyContent: 'center' }}>
-                    <item.icon size={16} color={item.color} />
-                  </View>
-                  <View style={{ flex: 1, marginLeft: 10 }}>
-                    <Text style={styles.docName}>{item.title}</Text>
-                  </View>
-                  {item.count > 0 && (
-                    <View style={[styles.statusBadge, { backgroundColor: item.color }]}>
-                      <Text style={[styles.statusText, { color: '#fff' }]}>{item.count}</Text>
-                    </View>
-                  )}
-                </View>
-              ))}
-            </ScrollView>
-          </View>
-
-          <View style={[styles.card, { flex: 1 }]}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>To-Do List</Text>
-            </View>
-            <ScrollView nestedScrollEnabled>
-              {todos.map((t, i) => (
-                <View key={i} style={styles.todoRow}>
-                  <SquareCheck size={16} color="#cbd5e1" />
-                  <Text style={styles.todoText} numberOfLines={1}>{t.text}</Text>
-                  <Text style={[styles.priorityText, { color: t.color }]}>{t.priority}</Text>
-                </View>
-              ))}
-            </ScrollView>
-          </View>
-        </View>
-
-
-      </View>
-    </View>
+  const calendarAppointments = useMemo(
+    () => (DASHBOARD_DEMO_MODE ? buildDemoAppointments(todayDate, doctorId) : appointments),
+    [appointments, todayDate, doctorId]
   );
-}
 
+  const visitStats = useMemo(() => {
+    if (DASHBOARD_DEMO_MODE) return DEMO_VISIT_STATS;
+    const booked = todayAppointments.filter((a) => a.status !== 'cancelled');
+    const cancelled = todayAppointments.filter((a) => a.status === 'cancelled').length;
+    const completed = todayAppointments.filter((a) => queueStatus(a) === 'completed').length;
+    const remaining = Math.max(0, booked.length - completed);
+    const progress = booked.length > 0 ? Math.round((completed / booked.length) * 100) : 0;
+    const inProgress = booked.some((a) => {
+      const s = queueStatus(a);
+      return s === 'checked-in' || s === 'checked in' || s === 'in-progress';
+    });
+    return { booked: booked.length, completed, cancelled, remaining, progress, inProgress };
+  }, [todayAppointments]);
 
-function BarChart({ data }: { data: number[] }) {
-  const max = Math.max(...data);
+  const displayFinance = DASHBOARD_DEMO_MODE ? DEMO_FINANCE : finance;
+  const displayNews = DASHBOARD_DEMO_MODE ? DEMO_RESEARCH : diabetesNews;
+  const newsBusy = DASHBOARD_DEMO_MODE ? false : newsLoading;
+  const newsErr = DASHBOARD_DEMO_MODE ? null : newsError;
+  const dashboardBusy = DASHBOARD_DEMO_MODE ? false : loading;
+  const dashboardErr = DASHBOARD_DEMO_MODE ? null : loadError;
+
+  const currency = displayFinance?.currency ?? 'EGP';
+  const todayIndex = new Date().getDay() === 0 ? 6 : new Date().getDay() - 1;
+
+  const weeklyChart = useMemo(() => {
+    if (DASHBOARD_DEMO_MODE) return DEMO_WEEKLY_CHART;
+    if (!finance?.rows.length) return [0, 0, 0, 0, 0, 0, 0];
+    const ref = new Date();
+    const start = new Date(ref);
+    const day = ref.getDay();
+    start.setDate(ref.getDate() - ((day + 6) % 7));
+    start.setHours(0, 0, 0, 0);
+    const buckets = Array(7).fill(0);
+    for (const row of finance.rows) {
+      const d = new Date(row.date);
+      if (Number.isNaN(d.getTime()) || d < start) continue;
+      const idx = (d.getDay() + 6) % 7;
+      buckets[idx] += row.amountPaid;
+    }
+    return buckets;
+  }, [finance]);
+
   return (
-    <View style={{ flex: 1, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', paddingHorizontal: 4 }}>
-      {data.map((value, index) => (
-        <View key={index} style={{ alignItems: 'center', flex: 1 }}>
-          <View style={{
-            width: 8,
-            height: `${(value / max) * 100}%`,
-            maxHeight: '100%',
-            backgroundColor: '#3b82f6',
-            borderRadius: 4,
-            marginBottom: 4
-          }} />
-          <Text style={{ fontSize: 9, color: '#94a3b8' }}>{['M', 'T', 'W', 'T', 'F', 'S', 'S'][index]}</Text>
+    <View style={styles.screen}>
+      <Stack.Screen options={{ headerShown: false }} />
+
+      <View style={styles.content}>
+        {dashboardErr ? (
+          <View style={styles.errorBanner}>
+            <Text style={styles.errorBannerText}>{dashboardErr}</Text>
+          </View>
+        ) : null}
+
+        {dashboardBusy ? (
+          <View style={styles.loadingRow}>
+            <ActivityIndicator color={cp.primary} size="small" />
+          </View>
+        ) : null}
+
+        <View style={styles.topRow}>
+          <View style={[styles.clinicalCard, styles.visitsCard]}>
+            <View style={styles.cardHeaderRow}>
+              <Text style={styles.cardTitle}>Today&apos;s Visits</Text>
+              {visitStats.inProgress ? (
+                <View style={[styles.pill, { backgroundColor: 'rgba(134, 242, 228, 0.35)' }]}>
+                  <Text style={[styles.pillText, { color: cp.onSecondaryContainer }]}>In Progress</Text>
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.statsRow}>
+              <View style={styles.statBlock}>
+                <Text style={styles.statValue}>{visitStats.booked}</Text>
+                <Text style={styles.statLabel}>Total Booked</Text>
+              </View>
+              <View style={styles.statDivider} />
+              <View style={styles.statBlock}>
+                <Text style={[styles.statValue, { color: cp.onSecondaryContainer }]}>{visitStats.completed}</Text>
+                <Text style={styles.statLabel}>Completed</Text>
+              </View>
+              <View style={styles.statDivider} />
+              <View style={styles.statBlock}>
+                <Text style={[styles.statValue, { color: cp.error }]}>{visitStats.cancelled}</Text>
+                <Text style={styles.statLabel}>Cancellations</Text>
+              </View>
+            </View>
+
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${visitStats.progress}%` as `${number}%` }]} />
+            </View>
+          </View>
+
+          <MedicalResearchCard articles={displayNews} loading={newsBusy} error={newsErr} />
         </View>
-      ))}
+
+        <View style={styles.bottomRow}>
+          <View style={[styles.clinicalCard, styles.queueCard]}>
+            <View style={styles.queueHeader}>
+              <Text style={styles.cardTitle}>Patient Queue</Text>
+              <Filter size={16} color={cp.onSurfaceVariant} />
+            </View>
+            <PatientQueue appointments={todayAppointments} patients={patients} />
+          </View>
+
+          <View style={[styles.clinicalCard, styles.calendarCard]}>
+            <MiniCalendar appointments={calendarAppointments} doctorId={doctorId} />
+          </View>
+
+          <View style={[styles.clinicalCard, styles.financeCard]}>
+            <Text style={styles.cardTitle}>Financial Summary</Text>
+
+            <View style={styles.revenueBox}>
+              <Text style={styles.revenueLabel}>Today&apos;s Revenue</Text>
+              <Text style={styles.revenueValue}>
+                {(displayFinance?.revenueToday ?? 0).toLocaleString('en-US', { maximumFractionDigits: 0 })} {currency}
+              </Text>
+            </View>
+
+            <View style={styles.weeklyBox}>
+              <Text style={styles.revenueLabel}>Weekly Forecast</Text>
+              <Text style={styles.weeklyValue}>
+                {(displayFinance?.revenueWeek ?? 0).toLocaleString('en-US', { maximumFractionDigits: 0 })} {currency}
+              </Text>
+            </View>
+
+            <BarChart data={weeklyChart} todayIndex={todayIndex} />
+          </View>
+        </View>
+
+        <RecentMessagesCard />
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  screen: { flex: 1, backgroundColor: cp.background, overflow: 'hidden' },
+  content: {
     flex: 1,
-    backgroundColor: "#eff6ff",
-  },
-  contentContainer: {
-    flex: 1,
-    padding: 12,
-    gap: 12,
+    paddingHorizontal: 20,
+    paddingTop: 6,
+    paddingBottom: 10,
+    gap: 10,
+    minHeight: 0,
   },
   errorBanner: {
-    backgroundColor: "#fef2f2",
-    borderRadius: 12,
-    padding: 10,
+    backgroundColor: '#fef2f2',
+    borderRadius: 10,
+    padding: 8,
     borderWidth: 1,
-    borderColor: "#fecaca",
+    borderColor: '#fecaca',
   },
-  errorBannerText: { fontSize: 12, color: "#b91c1c" },
-  loadingRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  loadingText: { fontSize: 12, color: "#64748b" },
-  row: {
-    flexDirection: "row",
-    gap: 12,
+  errorBannerText: { fontSize: 12, color: cp.error },
+  loadingRow: { height: 16, alignItems: 'center', justifyContent: 'center' },
+  topRow: {
+    flexDirection: 'row',
+    gap: 14,
+    height: 172,
+    flexShrink: 0,
   },
-  // STAT CARD
-  statCard: {
+  bottomRow: {
     flex: 1,
-    backgroundColor: "#fff",
-    borderRadius: 16,
-    padding: 12,
-    shadowColor: "#000", shadowOpacity: 0.03, shadowRadius: 4, elevation: 1,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 14,
+    minHeight: 0,
   },
-  statTop: { marginBottom: 8 },
-  statTitle: { fontSize: 13, color: "#64748b", fontWeight: "600", marginBottom: 4 },
-  statIconRow: { flexDirection: "row", alignItems: "center", gap: 12 },
-  iconBox: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
-  statValue: { fontSize: 20, fontWeight: "700", color: "#1e293b" },
-  statSub: { fontSize: 10, fontWeight: "500" },
-
-  // GENERIC CARD
-  card: {
-    backgroundColor: "#fff",
-    borderRadius: 16,
-    padding: 12,
-    shadowColor: "#000", shadowOpacity: 0.03, shadowRadius: 4, elevation: 1,
+  clinicalCard: {
+    backgroundColor: cp.surfaceContainerLowest,
+    borderWidth: 1,
+    borderColor: cp.cardBorder,
+    borderRadius: 12,
+    padding: 16,
     overflow: 'hidden',
   },
-  cardHeader: {
-    flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8,
+  visitsCard: { flex: 1, justifyContent: 'space-between' },
+  researchCard: { flex: 1 },
+  queueCard: {
+    flex: 4,
+    paddingHorizontal: 0,
+    paddingBottom: 0,
+    paddingTop: 0,
+    flexDirection: 'column',
+    minWidth: 0,
   },
-  cardTitle: { fontSize: 13, fontWeight: "700", color: "#3b82f6" },
+  calendarCard: { flex: 5, minWidth: 0 },
+  financeCard: { flex: 3, minWidth: 0, justifyContent: 'flex-start' },
+  cardHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  cardTitle: { fontSize: 15, fontWeight: '600', color: cp.onSurface },
+  pill: { paddingHorizontal: 10, paddingVertical: 2, borderRadius: 999 },
+  pillText: { fontSize: 11, fontWeight: '500' },
+  statsRow: { flexDirection: 'row', alignItems: 'center', gap: 16, marginBottom: 12 },
+  statBlock: { flex: 1 },
+  statValue: { fontSize: 24, fontWeight: '700', color: cp.onSurface },
+  statLabel: { fontSize: 10, color: cp.onSurfaceVariant, marginTop: 2, letterSpacing: 0.3 },
+  statDivider: { width: 1, height: 32, backgroundColor: cp.outlineVariant },
+  progressTrack: {
+    height: 6,
+    backgroundColor: cp.surfaceContainer,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: cp.primaryContainer,
+    borderRadius: 999,
+  },
+  queueHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: cp.outlineVariant,
+    flexShrink: 0,
+  },
+  revenueBox: {
+    backgroundColor: cp.surfaceContainerLow,
+    borderRadius: 8,
+    padding: 10,
+    marginTop: 12,
+    marginBottom: 10,
+  },
+  revenueLabel: {
+    fontSize: 10,
+    color: cp.onSurfaceVariant,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
+  revenueValue: { fontSize: 20, fontWeight: '700', color: cp.onSurface, marginTop: 2 },
+  weeklyBox: { marginBottom: 4 },
+  weeklyValue: { fontSize: 15, fontWeight: '600', color: cp.onSurface, marginTop: 2 },
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  errorText: { fontSize: 11, color: cp.error },
+  mutedText: { fontSize: 11, color: cp.onSurfaceVariant },
+  researchBody: { flex: 1, minHeight: 0 },
+  researchTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  unreadBadge: {
+    backgroundColor: cp.primaryContainer,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  unreadBadgeText: { fontSize: 11, fontWeight: '700', color: cp.onPrimary },
+  researchScroll: { flex: 1 },
+  researchScrollContent: { paddingBottom: 4, gap: 8 },
+  researchRow: {
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+  },
+  researchRowUnread: {
+    backgroundColor: '#f1f5f9',
+    opacity: 0.85,
+  },
+  researchTitle: { fontSize: 13, color: cp.onSurface, lineHeight: 18, fontWeight: '500' },
+  researchTitleUnread: { color: '#94a3b8', fontWeight: '500' },
+  researchMeta: { fontSize: 10, color: cp.onSurfaceVariant, marginTop: 2 },
+  researchMetaUnread: { color: '#cbd5e1' },
 
-  // CHARTS
-  legendRow: { flexDirection: 'row', justifyContent: 'center', gap: 12, marginTop: 4 },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  legendText: { fontSize: 10, color: '#64748b' },
-
-  // GROUPS
-  groupRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 2 },
-  groupLeft: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  groupBadge: { width: 20, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  groupBadgeText: { fontSize: 9, color: '#fff', fontWeight: '700' },
-  groupLabel: { fontSize: 11, color: '#475569' },
-  groupCount: { fontSize: 11, color: '#94a3b8' },
-
-  // TABLE
-  tableHeader: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#f1f5f9', paddingBottom: 4, marginBottom: 4 },
-  th: { fontSize: 10, fontWeight: '700', color: '#64748b' },
-  tableRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: '#f8fafc' },
-  td: { fontSize: 11, color: '#1e293b' },
-  tdText: { fontSize: 11, color: '#1e293b', fontWeight: '500' },
-  tag: { backgroundColor: '#f1f5f9', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, alignSelf: 'flex-start' },
-  tagText: { fontSize: 9, color: '#475569' },
-
-  // DOCTORS
-  docRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: '#f8fafc' },
-  docName: { fontSize: 12, fontWeight: '600', color: '#1e293b' },
-  docSub: { fontSize: 10, color: '#94a3b8' },
-  statusBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
-  statusText: { fontSize: 9, fontWeight: '600' },
-
-  // TODOS
-  todoRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#f8fafc' },
-  todoText: { flex: 1, fontSize: 11, color: '#475569' },
-  priorityText: { fontSize: 10, fontWeight: '600' },
-
+  messagesCard: {
+    backgroundColor: cp.surfaceContainerLowest,
+    borderWidth: 1,
+    borderColor: cp.cardBorder,
+    borderRadius: 12,
+    padding: 14,
+    flexShrink: 0,
+    gap: 10,
+  },
+  messagesHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  viewAllLink: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: cp.primary,
+  },
+  messagesGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  messageTile: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    flex: 1,
+    minWidth: 200,
+    padding: 10,
+    borderRadius: 8,
+    backgroundColor: cp.surfaceContainerLow,
+    borderWidth: 1,
+    borderColor: cp.outlineVariant,
+  },
+  messageDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginTop: 4,
+    flexShrink: 0,
+  },
+  messageTileBody: { flex: 1, minWidth: 0 },
+  messageTileTop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 2,
+  },
+  messageSender: { fontSize: 11, fontWeight: '700', color: cp.onSurface, flex: 1 },
+  messageTime: { fontSize: 9, color: cp.onSurfaceVariant, letterSpacing: 0.3 },
+  messagePreview: { fontSize: 13, color: cp.onSurfaceVariant },
 });

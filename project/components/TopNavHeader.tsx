@@ -4,190 +4,264 @@ import {
   View,
   TouchableOpacity,
   ScrollView,
+  TextInput,
+  Image,
+  useWindowDimensions,
   Platform,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { router, usePathname } from "expo-router";
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { router, usePathname } from 'expo-router';
 import {
-  User,
   LayoutDashboard,
-  FileText,
-  Calendar,
+  Users,
+  Wallet,
   UserCircle,
+  Bell,
+  Mail,
   Settings,
   Search,
-  Bell,
-  Wallet,
-} from "lucide-react-native";
+  Calendar,
+} from 'lucide-react-native';
 import { useUser } from "@/contexts/user-context";
+import { useNotifications } from "@/contexts/notifications-context";
+import { useMessages } from "@/contexts/messages-context";
+import { useNotificationToggle } from "@/hooks/use-notification-toggle";
+import { useMessageToggle } from "@/hooks/use-message-toggle";
+import { cp } from "@/constants/carepulse-theme";
+import { MIN_WIDTH } from "@/components/DoctorSidebar";
+import { DASHBOARD_DEMO_MODE } from "@/constants/dashboard-demo";
 
-const tabs = [
+const mobileTabs = [
   { path: "/", label: "Dashboard", Icon: LayoutDashboard },
-  { path: "/patients", label: "Patients", Icon: FileText },
-  { path: "/appointments", label: "Appointments", Icon: Calendar },
+  { path: "/patients", label: "Patients", Icon: Users },
   { path: "/finance", label: "Finance", Icon: Wallet },
   { path: "/profile", label: "Profile", Icon: UserCircle },
 ] as const;
-
-const accent = "#3b82f6";
-const textSecondary = "#64748b";
 
 function getFirstName(name: string): string {
   const n = (name || "").replace(/^Dr\.\s*/i, "").trim();
   return n.split(/\s+/)[0] || "User";
 }
 
+function avatarUrl(name: string) {
+  return `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=2563eb&color=fff&size=80`;
+}
+
 export default function TopNavHeader() {
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
+  const { width } = useWindowDimensions();
   const { userName } = useUser();
-  const firstName = getFirstName(userName);
+  const firstName = DASHBOARD_DEMO_MODE ? 'Amira' : getFirstName(userName);
+  const profileRole = DASHBOARD_DEMO_MODE ? 'ENDOCRINOLOGIST' : 'DOCTOR';
+  const profileDisplayName = DASHBOARD_DEMO_MODE ? 'Dr. Amira El-Sayed' : `Dr. ${firstName}`;
+  const { unreadDoctor } = useNotifications();
+  const { unreadStaff, unreadPatient } = useMessages();
+  const { toggleNotifications } = useNotificationToggle('/notifications', '/');
+  const { toggleMessages } = useMessageToggle('/messages', '/');
+  const messageUnread = unreadStaff + unreadPatient;
+  const showMobileTabs = width < MIN_WIDTH;
+  const onNotifications =
+    pathname === '/notifications' || pathname.startsWith('/notifications/');
 
   const isActive = (path: string) => {
     if (path === "/") return pathname === "/" || pathname === "";
     return pathname === path || pathname.startsWith(path + "/");
   };
 
+  const headerTop = Platform.OS === 'web' ? 8 : Math.min(insets.top, 12);
+  const todayDisplay = new Date().toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
   return (
-    <View style={[styles.wrapper, { paddingTop: insets.top }]}>
+    <View style={[styles.wrapper, { paddingTop: headerTop }]}>
       <View style={styles.container}>
-        {/* Left: Brand / Hello */}
         <View style={styles.left}>
-          <View style={styles.logoCircle}>
-            <Text style={styles.logoText}>D</Text>
-          </View>
-          <View>
-            <Text style={styles.brandTitle}>Doctor Dashboard</Text>
-            <Text style={styles.greeting}>Hello, Dr. {firstName}</Text>
+          {width >= 640 && (
+            <View style={styles.searchWrap}>
+              <Search size={18} color={cp.onSurfaceVariant} style={styles.searchIcon} />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Search patients, records, or labs..."
+                placeholderTextColor="#94a3b8"
+                onFocus={() => router.push('/patients')}
+              />
+            </View>
+          )}
+          <View style={styles.dateBtn}>
+            <Calendar size={16} color={cp.onSurface} />
+            <Text style={styles.dateBtnText}>{todayDisplay}</Text>
           </View>
         </View>
 
-        {/* Center: Navigation Tabs */}
-        <View style={styles.center}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.tabsContainer}
-          >
-            {tabs.map(({ path, label, Icon }) => {
-              const active = isActive(path);
-              return (
-                <TouchableOpacity
-                  key={path}
-                  style={[styles.tab, active && styles.tabActive]}
-                  onPress={() => router.push(path as "/")}
-                >
-                  <Icon
-                    size={18}
-                    color={active ? "#fff" : textSecondary}
-                  />
-                  <Text
-                    style={[
-                      styles.tabLabel,
-                      active ? styles.tabLabelActive : styles.tabLabelInactive,
-                    ]}
-                  >
-                    {label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        </View>
-
-        {/* Right: Actions */}
         <View style={styles.right}>
-          <TouchableOpacity style={styles.iconBtn}>
-            <Search size={20} color={textSecondary} />
+          <TouchableOpacity style={styles.iconBtn} onPress={toggleMessages}>
+            <Mail size={20} color={cp.onSurfaceVariant} />
+            {messageUnread > 0 && <View style={styles.badge} />}
           </TouchableOpacity>
-          <TouchableOpacity style={styles.iconBtn}>
-            <Bell size={20} color={textSecondary} />
-            <View style={styles.badge} />
+          <TouchableOpacity style={styles.iconBtn} onPress={toggleNotifications}>
+            <Bell size={20} color={cp.onSurfaceVariant} />
+            {unreadDoctor > 0 && !onNotifications && <View style={styles.badge} />}
           </TouchableOpacity>
-          <TouchableOpacity style={styles.avatarBtn} onPress={() => router.push("/profile")}>
-            <User size={20} color="#fff" />
+          <TouchableOpacity style={styles.iconBtn} onPress={() => router.push('/profile')}>
+            <Settings size={20} color={cp.onSurfaceVariant} />
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.profile} onPress={() => router.push('/profile')}>
+            {width >= 1024 && (
+              <View style={styles.profileText}>
+                <Text style={styles.profileName}>{profileDisplayName}</Text>
+                <Text style={styles.profileRole}>{profileRole}</Text>
+              </View>
+            )}
+            <Image source={{ uri: avatarUrl(DASHBOARD_DEMO_MODE ? 'Amira El-Sayed' : userName || 'Doctor') }} style={styles.avatar} />
           </TouchableOpacity>
         </View>
       </View>
+
+      {showMobileTabs && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.mobileTabs}
+        >
+          {mobileTabs.map(({ path, label, Icon }) => {
+            const active = isActive(path);
+            return (
+              <TouchableOpacity
+                key={path}
+                style={[styles.mobileTab, active && styles.mobileTabActive]}
+                onPress={() => router.push(path as '/')}
+              >
+                <Icon size={16} color={active ? cp.onPrimary : cp.onSurfaceVariant} />
+                <Text style={[styles.mobileTabLabel, active && styles.mobileTabLabelActive]}>
+                  {label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   wrapper: {
-    backgroundColor: "#ffffff",
+    backgroundColor: cp.surfaceContainerLowest,
     borderBottomWidth: 1,
-    borderBottomColor: "#e2e8f0",
+    borderBottomColor: cp.outlineVariant,
     zIndex: 10,
   },
   container: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    height: 70,
-  },
-  // LEFT
-  left: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    width: 200,
-  },
-  logoCircle: {
-    width: 36, height: 36, borderRadius: 10, backgroundColor: '#3b82f6',
-    alignItems: 'center', justifyContent: 'center',
-  },
-  logoText: { color: '#fff', fontSize: 20, fontWeight: '700' },
-  brandTitle: { fontSize: 14, fontWeight: '700', color: '#1e293b' },
-  greeting: { fontSize: 11, color: '#64748b' },
-
-  // CENTER
-  center: {
-    flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 24,
+    height: 56,
+    gap: 16,
   },
-  tabsContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: '#f1f5f9',
-    padding: 4,
-    borderRadius: 24,
-  },
-  tab: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-    borderRadius: 20,
-  },
-  tabActive: {
-    backgroundColor: "#2563eb",
-    shadowColor: "#000", shadowOpacity: 0.1, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }
-  },
-  tabLabel: { fontSize: 13, fontWeight: "600" },
-  tabLabelActive: { color: "#fff" },
-  tabLabelInactive: { color: "#64748b" },
-
-  // RIGHT
-  right: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: 'flex-end',
+  left: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 12,
-    width: 200,
+    minWidth: 0,
+  },
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: cp.surfaceContainerLow,
+    borderRadius: 999,
+    width: 280,
+    maxWidth: '42%',
+    paddingHorizontal: 12,
+    height: 40,
+  },
+  dateBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: cp.surfaceContainerLowest,
+    borderWidth: 1,
+    borderColor: cp.outlineVariant,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    flexShrink: 0,
+  },
+  dateBtnText: { fontSize: 13, fontWeight: '600', color: cp.onSurface },
+  searchIcon: { marginRight: 8 },
+  searchInput: {
+    flex: 1,
+    fontSize: 14,
+    color: cp.onSurface,
+    outlineStyle: 'none',
+  } as object,
+  right: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   iconBtn: {
-    padding: 8, borderRadius: 8, backgroundColor: '#f8fafc',
+    padding: 8,
+    borderRadius: 999,
   },
   badge: {
-    position: 'absolute', top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: '#ef4444', borderWidth: 1, borderColor: '#fff'
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: cp.error,
+    borderWidth: 2,
+    borderColor: cp.surfaceContainerLowest,
   },
-  avatarBtn: {
-    width: 36, height: 36, borderRadius: 18, backgroundColor: '#3b82f6', alignItems: 'center', justifyContent: 'center'
-  }
+  profile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginLeft: 8,
+    paddingLeft: 16,
+    borderLeftWidth: 1,
+    borderLeftColor: cp.outlineVariant,
+  },
+  profileText: { alignItems: 'flex-end' },
+  profileName: { fontSize: 16, fontWeight: '600', color: cp.onSurface },
+  profileRole: {
+    fontSize: 10,
+    fontWeight: '500',
+    color: cp.onSurfaceVariant,
+    letterSpacing: 1,
+    marginTop: 2,
+  },
+  avatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 2,
+    borderColor: cp.primaryContainer,
+  },
+  mobileTabs: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+  },
+  mobileTab: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: cp.surfaceContainerLow,
+  },
+  mobileTabActive: { backgroundColor: cp.primaryContainer },
+  mobileTabLabel: { fontSize: 12, fontWeight: '600', color: cp.onSurfaceVariant },
+  mobileTabLabelActive: { color: cp.onPrimary },
 });

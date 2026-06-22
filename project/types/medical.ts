@@ -2,6 +2,24 @@ export type PatientStatus = 'stable' | 'follow-up' | 'critical';
 
 export type UserRole = 'doctor' | 'receptionist';
 
+export interface StaffMember {
+  id: string;
+  role: UserRole;
+  name: string;
+  email: string;
+  phone?: string | null;
+  specialty?: string | null;
+}
+
+export interface AuthSession {
+  role: UserRole;
+  userId: string;
+  userName: string;
+  identifier: string;
+  phone?: string | null;
+  specialty?: string | null;
+}
+
 export interface Patient {
   id: string;
   name: string;
@@ -11,7 +29,7 @@ export interface Patient {
   email: string;
   insurance?: string;
   status: PatientStatus;
-  assignedDoctorId: string;
+  assignedDoctorId?: string | null;
   lastVisit: string;
   chronicDiseases: string[];
   allergies: string[];
@@ -114,7 +132,7 @@ export interface Appointment {
   time: string;
   type: 'new' | 'follow-up' | 'surgery';
   status: 'scheduled' | 'completed' | 'cancelled';
-  checkInStatus?: 'waiting' | 'in-progress' | 'completed';
+  checkInStatus?: 'waiting' | 'late' | 'checked-in' | 'in-progress' | 'completed' | 'cancelled';
   doctorId: string;
   consultationFee?: number;
   amountPaid?: number;
@@ -189,6 +207,36 @@ export interface Alert {
   read: boolean;
 }
 
+export interface StaffMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  recipientId: string;
+  recipientName: string;
+  body: string;
+  read: boolean;
+  createdAt?: string;
+}
+
+export interface PatientMessage {
+  id: string;
+  patientId: string;
+  patientName: string;
+  doctorId: string;
+  senderRole: 'patient' | 'doctor';
+  body: string;
+  read: boolean;
+  createdAt?: string;
+}
+
+export interface PatientThreadSummary {
+  patientId: string;
+  patientName: string;
+  lastMessage: string;
+  lastAt?: string;
+  unreadCount: number;
+}
+
 export interface Prescription {
   id: string;
   patientId: string;
@@ -234,4 +282,13 @@ export interface ConsultationReportRecord {
   transcript?: string | null;
   report: ConsultationStructuredReport;
   createdAt?: string | null;
+}
+
+export interface PubMedArticle {
+  pmid: string;
+  title: string;
+  journal: string;
+  pub_date: string;
+  authors: string[];
+  url: string;
 }
